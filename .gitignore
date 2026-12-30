@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# PyInstaller output
+build/
+dist/
+
+# Logs, databases and per-user config
+*.log
+*.db
+*.sqlite
+config.json
+app.log*
+
+# Archives and release output
+*.zip
+*.7z
+*.rar
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Rust build artifacts & compiled PyO3 extension
+rust/*/target/
+*.pyd

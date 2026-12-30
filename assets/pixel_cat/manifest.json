@@ -1,0 +1,104 @@
+{
+  "version": 5,
+  "pixel_block_size": 2,
+  "canvas_size": [
+    480,
+    396
+  ],
+  "box_rect": [
+    55,
+    292,
+    371,
+    104
+  ],
+  "rim_y": 292,
+  "head_pivot": [
+    256,
+    290
+  ],
+  "left_ear_pivot": [
+    186,
+    204
+  ],
+  "right_ear_pivot": [
+    328,
+    204
+  ],
+  "tail_pivot": [
+    86,
+    290
+  ],
+  "paw_left_pos": [
+    122,
+    294
+  ],
+  "paw_right_pos": [
+    386,
+    294
+  ],
+  "dj_turntable_center": [
+    188,
+    256
+  ],
+  "dj_led_points": [
+    [
+      393,
+      256
+    ],
+    [
+      399,
+      269
+    ],
+    [
+      373,
+      270
+    ],
+    [
+      350,
+      272
+    ],
+    [
+      328,
+      269
+    ],
+    [
+      302,
+      272
+    ]
+  ],
+  "layers": {
+    "box_back": "box_back.png",
+    "tail": "tail.png",
+    "head_base": "head_base.png",
+    "ear_left": "ear_left.png",
+    "ear_right": "ear_right.png",
+    "box_front": "box_front.png",
+    "paw_left": "paw_left.png",
+    "paw_right": "paw_right.png"
+  },
+  "expressions": {
+    "blink": "eyes_blink.png",
+    "chill": "eyes_chill.png",
+    "rock": "eyes_rock.png",
+    "sleep": "eyes_sleep.png"
+  },
+  "sequences": {
+    "like_fish": [
+      "like_fish_1_pull.png",
+      "like_fish_2_hold.png",
+      "like_fish_3_bite.png",
+      "like_fish_4_cozy.png"
+    ]
+  },
+  "easter_eggs": {
+    "glitch": "easter_1_glitch.png",
+    "dj": "easter_2_dj.png",
+    "white": "easter_3_white_cat.png"
+  },
+  "fx": {
+    "heart": "fx_heart.png",
+    "note": "fx_note.png",
+    "zzz": "fx_zzz.png",
+    "spark": "fx_spark.png"
+  }
+}

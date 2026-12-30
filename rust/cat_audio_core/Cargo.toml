@@ -1,0 +1,18 @@
+[package]
+name = "cat_audio_core"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "cat_audio_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.30", features = ["extension-module"] }
+cpal = "0.18"
+symphonia = { version = "0.6", features = ["all"] }
+realfft = "3.5"
+ringbuf = "0.6"
+rubato = "5.1"
+ureq = { version = "3.5", features = ["socks-proxy"] }
+url = "2"
