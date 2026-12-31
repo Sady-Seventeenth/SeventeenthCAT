@@ -1409,11 +1409,23 @@ class MainWindow(QMainWindow):
         query = (query or "").strip()
         if not query:
             return {"yandex": [], "soundcloud": []}
-        ym_tracks = self.ym_backend.search_tracks(query, limit=15) if self.ym_backend else []
-        fb_tracks = self.fb_backend.search_tracks(query, limit=15) if self.fb_backend else []
+        from concurrent.futures import ThreadPoolExecutor
+        from core.search_ranker import prepare_search_results
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            ym_fut = pool.submit(lambda: self.ym_backend.search_tracks(query, limit=25) if self.ym_backend else [])
+            sc_fut = pool.submit(lambda: self.fb_backend.search_tracks(query, limit=25) if self.fb_backend else [])
+            try:
+                ym_tracks = ym_fut.result() or []
+            except Exception:
+                ym_tracks = []
+            try:
+                fb_tracks = sc_fut.result() or []
+            except Exception:
+                fb_tracks = []
+        results = prepare_search_results(ym_tracks, fb_tracks, query)
         return {
-            "yandex": [self._serialize_remote_track(t) for t in (ym_tracks or [])[:25]],
-            "soundcloud": [self._serialize_remote_track(t) for t in (fb_tracks or [])[:25]],
+            "yandex": [self._serialize_remote_track(t) for t in results.ym_tracks[:20]],
+            "soundcloud": [self._serialize_remote_track(t) for t in results.sc_tracks[:20]],
         }
 
     def _remote_artist_callback(self, name: str, meta: Optional[dict] = None):

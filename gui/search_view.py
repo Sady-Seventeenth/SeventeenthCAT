@@ -4,7 +4,8 @@ from PyQt6.QtWidgets import (
     QListWidgetItem, QTabWidget, QMenu, QInputDialog, QSizePolicy,
 )
 
-from core.deduplicator import UnifiedTrack, deduplicate_and_merge
+from core.deduplicator import UnifiedTrack
+from core.search_ranker import prepare_search_results
 from core.stats_manager import StatsManager
 from core.cover_loader import TrackCoverWidget
 from core.artist_backend import parse_track_artists
@@ -395,6 +396,7 @@ class SearchView(QWidget):
         self.header.title_label.setText("Результаты поиска")
         self.header.description_label.setText(f"«{query}»")
         self.ym_tracks, self.sc_tracks, self.current_tracks = [], [], []
+        self._raw_ym_tracks, self._raw_sc_tracks = [], []
         self._errors = {}
         self._pending = {"yandex", "soundcloud"}
         self.ym_list.clear()
@@ -416,10 +418,13 @@ class SearchView(QWidget):
         if error:
             self._errors[source] = type(error).__name__
         if source == "yandex":
-            self.ym_tracks = tracks
+            self._raw_ym_tracks = list(tracks or [])
         else:
-            self.sc_tracks = tracks
-        self.current_tracks = deduplicate_and_merge(self.ym_tracks, self.sc_tracks)
+            self._raw_sc_tracks = list(tracks or [])
+        results = prepare_search_results(self._raw_ym_tracks, self._raw_sc_tracks, self.query)
+        self.ym_tracks = results.ym_tracks
+        self.sc_tracks = results.sc_tracks
+        self.current_tracks = results.merged_tracks
         self._render_results()
 
     def _render_results(self):

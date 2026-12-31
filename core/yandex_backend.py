@@ -70,12 +70,21 @@ class YandexBackend:
     @staticmethod
     def unify_track(track, extra=None):
         cover_uri = getattr(track, "cover_uri", None) or getattr(track, "og_image", None)
+        raw_title = (track.title or "Без названия").strip()
+        version = (getattr(track, "version", None) or "").strip()
+        if version and version.lower() not in raw_title.lower():
+            display_title = f"{raw_title} ({version})"
+        else:
+            display_title = raw_title
         return UnifiedTrack(
-            track_id=str(track.id), title=track.title or "Без названия",
+            track_id=str(track.id),
+            title=display_title,
             artist=", ".join(artist.name for artist in track.artists) if track.artists else "Неизвестный исполнитель",
-            duration_sec=int((track.duration_ms or 0) / 1000), source="yandex",
+            duration_sec=int((track.duration_ms or 0) / 1000),
+            source="yandex",
             cover_url="https://" + cover_uri.replace("%%", "200x200") if cover_uri else "",
-            available=getattr(track, "available", True), extra={"yandex_track": track, **(extra or {})},
+            available=getattr(track, "available", True),
+            extra={"yandex_track": track, "raw_title": raw_title, "version": version, **(extra or {})},
         )
 
     def search_tracks(self, query: str, limit: int = 25, strict=False) -> List[UnifiedTrack]:
@@ -83,10 +92,27 @@ class YandexBackend:
         if not client or not query.strip() or self._closed:
             return []
         try:
-            result = client.search(query, type_="track")
-            if not result or not result.tracks or not result.tracks.results:
-                return []
-            return [self.unify_track(track) for track in result.tracks.results[:limit] if track]
+            def _fetch(q: str) -> list:
+                result = client.search(q, type_="track", page=0)
+                tracks_obj = getattr(result, "tracks", None) if result else None
+                items = list(getattr(tracks_obj, "results", None) or [])
+                total = int(getattr(tracks_obj, "total", 0) or 0)
+                if limit > len(items) and len(items) >= 20 and total > len(items):
+                    try:
+                        page1 = client.search(q, type_="track", page=1)
+                        p1_items = list(getattr(getattr(page1, "tracks", None), "results", None) or [])
+                        items.extend(p1_items)
+                    except Exception:
+                        pass
+                return items
+
+            items = _fetch(query)
+            if not items:
+                from .deduplicator import fix_keyboard_layout
+                alt = fix_keyboard_layout(query)
+                if alt:
+                    items = _fetch(alt)
+            return [self.unify_track(track) for track in items[:limit] if track]
         except Exception as error:
             if strict:
                 raise

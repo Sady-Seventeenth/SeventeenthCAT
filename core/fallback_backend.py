@@ -596,7 +596,16 @@ class FallbackBackend:
             source="soundcloud",
             cover_url=cover_url,
             stream_url=stream_target,
-            extra={"sc_raw": item, "uploader": uploader, "raw_title": title}
+            extra={
+                "sc_raw": item,
+                "uploader": uploader,
+                "raw_title": title,
+                "playback_count": int(item.get("playback_count") or 0),
+                "likes_count": int(item.get("likes_count") or item.get("favoritings_count") or 0),
+                "verified": bool(user.get("verified", False)),
+                "has_artwork": bool(item.get("artwork_url")),
+                "permalink_url": item.get("permalink_url") or "",
+            },
         )
 
     def get_related_tracks(self, track_id: str, limit: int = 15) -> List[UnifiedTrack]:
@@ -671,7 +680,7 @@ class FallbackBackend:
                         if original_duration > 60 and parsed.duration_sec < 45:
                             continue
 
-                        p_artist, p_title = parse_sc_title(parsed.title, parsed.artist)
+                        p_artist, p_title = (parsed.artist, parsed.title) if (parsed.extra or {}).get("raw_title") else parse_sc_title(parsed.title, parsed.artist)
                         c_artist = clean_string(p_artist)
                         c_title = normalize_song_title(p_title)
                         raw_c_artist = clean_string(parsed.artist)
@@ -692,11 +701,16 @@ class FallbackBackend:
                             if diff > 60:
                                 continue
 
+                        from .deduplicator import extract_track_variants, UNWANTED_COMMUNITY_VARIANTS
+                        orig_variants = extract_track_variants(title)
+                        cand_variants = extract_track_variants(parsed.title)
+                        if (cand_variants - orig_variants) & UNWANTED_COMMUNITY_VARIANTS:
+                            continue
+
                         score = t_sim * 0.6 + a_sim * 0.4
                         if score < 65.0:
                             continue
-                        t_l = parsed.title.lower()
-                        if any(w in t_l for w in ["remix", "slowed", "reverb", "nightcore", "sped up"]):
+                        if cand_variants != orig_variants:
                             score -= 20
                         if original_duration > 0 and parsed.duration_sec > 0:
                             diff = abs(parsed.duration_sec - original_duration)
@@ -806,19 +820,30 @@ class FallbackBackend:
 
     def _search_soundcloud_api(self, query: str, limit: int) -> List[UnifiedTrack]:
         url = "https://api-v2.soundcloud.com/search/tracks"
-        try:
-            r = self._public_api_get(url, lambda cid: {"q": query, "client_id": cid, "limit": limit}, timeout=5)
-            if r is not None and r.status_code == 200:
-                data = r.json()
-                tracks = []
-                for item in data.get("collection", []):
-                    t = self._parse_sc_track(item)
-                    if t:
-                        tracks.append(t)
-                return tracks
-        except Exception:
-            pass
-        return []
+        api_limit = min(50, max(limit * 2, 30))
+
+        def _run_query(q: str) -> List[UnifiedTrack]:
+            try:
+                r = self._public_api_get(url, lambda cid: {"q": q, "client_id": cid, "limit": api_limit}, timeout=5)
+                if r is not None and r.status_code == 200:
+                    data = r.json()
+                    tracks = []
+                    for item in data.get("collection", []):
+                        t = self._parse_sc_track(item)
+                        if t:
+                            tracks.append(t)
+                    return tracks
+            except Exception:
+                pass
+            return []
+
+        results = _run_query(query)
+        if not results:
+            from .deduplicator import fix_keyboard_layout
+            alt = fix_keyboard_layout(query)
+            if alt:
+                results = _run_query(alt)
+        return results[:api_limit]
 
     def _search_ytdlp_soundcloud(self, query: str, limit: int) -> List[UnifiedTrack]:
         try:

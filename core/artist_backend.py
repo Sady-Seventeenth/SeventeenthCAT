@@ -12,6 +12,7 @@ from .deduplicator import (
     deduplicate_and_merge,
     normalize_song_title,
 )
+from .search_ranker import deduplicate_within_source
 
 logger = logging.getLogger(__name__)
 
@@ -577,6 +578,7 @@ class ArtistBackend:
             if self._track_belongs_to_artist(t, name, resolved_ym_id, resolved_sc_id)
             or (sc_filter_name and self._track_belongs_to_artist(t, sc_filter_name, resolved_ym_id, resolved_sc_id))
         ]
+        sc_tracks = deduplicate_within_source(sc_tracks, query=sc_filter_name or name)
         popular_tracks = deduplicate_and_merge(ym_tracks, sc_tracks)
 
         primary_albums = sc_data.get("albums", []) if preferred_source == "soundcloud" else ym_data.get("albums", [])

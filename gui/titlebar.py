@@ -11,7 +11,7 @@ from core.config import load_config
 from core.stats_manager import StatsManager
 from core.theme_manager import get_system_theme_colors
 from core.tasks import TaskRunner
-from core.deduplicator import deduplicate_and_merge
+from core.search_ranker import prepare_search_results
 from .components import ElidingLabel, ResponsiveListWidget, icon_button
 from .search_view import populate_tracks
 from .icons import (
@@ -115,7 +115,7 @@ class SearchOverlayPopup(QFrame):
         self._pending = {"yandex", "soundcloud"}
         for source, backend in (("yandex", self.ym_backend), ("soundcloud", self.fb_backend)):
             self._tasks.append(self.runner.submit(
-                lambda b=backend, q=query: b.search_tracks(q, limit=12) if b else [],
+                lambda b=backend, q=query: b.search_tracks(q, limit=15) if b else [],
                 lambda tracks, s=source, g=generation: self._source_ready(g, s, tracks),
                 lambda error, s=source, g=generation: self._source_ready(g, s, [], error),
             ))
@@ -129,7 +129,13 @@ class SearchOverlayPopup(QFrame):
         if error:
             self._errors.add(source)
         self._source_tracks[source] = list(tracks or [])
-        self.tracks = deduplicate_and_merge(self._source_tracks["yandex"], self._source_tracks["soundcloud"])[:12]
+        results = prepare_search_results(
+            self._source_tracks["yandex"],
+            self._source_tracks["soundcloud"],
+            self.filter_text,
+            popup_limit=12,
+        )
+        self.tracks = results.popup_tracks
         populate_tracks(self.recent_list, self.tracks, self._play_track,
                         self.ym_backend, self.audio_player, compact=True, show_favorite=False, show_more=False,
                         artist_callback=self._open_artist)

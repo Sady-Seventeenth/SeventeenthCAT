@@ -290,7 +290,7 @@ class LyricsBackend:
         if not clean_title:
             return None
 
-        headers = {"User-Agent": "SeventeenthCAT/1.3"}
+        headers = {"User-Agent": "SeventeenthCAT/1.3.1"}
         proxies = self._get_proxies_dict()
 
         # 1. Exact get query
