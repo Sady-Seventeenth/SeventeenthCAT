@@ -1,10 +1,7 @@
 from contextlib import nullcontext
 
 from PyQt6.QtCore import Qt, QSize, QTimer, QSignalBlocker, pyqtSignal
-from PyQt6.QtWidgets import (
-    QFrame, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QListWidget, QListWidgetItem, QSizePolicy,
-)
+from PyQt6.QtWidgets import QFrame, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QListWidgetItem, QSizePolicy
 
 from core.cover_loader import TrackCoverWidget
 from core.artist_backend import parse_track_artists
@@ -68,6 +65,21 @@ class QueueRow(QWidget):
         prefix = "Сейчас играет" if playing else "Текущий трек"
         self.artist_label.set_artists(parse_track_artists(self.track), f"{prefix} · {self.track.artist}")
 
+    def set_row_state(self, index, current=False, playing=False):
+        self.index = index
+        self.current = bool(current)
+        self.playing = bool(playing)
+        target_name = "AccentLabel" if self.current else "TrackTitle"
+        if self.title_label.objectName() != target_name:
+            self.title_label.setObjectName(target_name)
+            st = self.title_label.style()
+            if st is not None:
+                st.unpolish(self.title_label)
+                st.polish(self.title_label)
+        prefix = "Сейчас играет" if self.playing else "Текущий трек"
+        display_artist = f"{prefix} · {self.track.artist}" if self.current else f"{index + 1} · {self.track.artist}"
+        self.artist_label.set_artists(parse_track_artists(self.track), display_artist)
+
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             self.selected.emit(self.index)
@@ -117,9 +129,6 @@ class QueuePanel(QFrame):
         self.status_label.setObjectName("MutedLabel")
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
-        self.btn_clear = QPushButton("Очистить следующие")
-        self.btn_clear.clicked.connect(self._clear_upcoming)
-        layout.addWidget(self.btn_clear)
         self.track_list = DraggableTrackListWidget()
         self.track_list.setObjectName("QueueList")
         self.track_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -130,6 +139,9 @@ class QueuePanel(QFrame):
         self.empty_state = EmptyState("Очередь пуста", "Добавляй треки через меню ⋯ в поиске, любимых или медиатеке.")
         layout.addWidget(self.empty_state)
         actions = QHBoxLayout()
+        self.btn_clear = QPushButton("Очистить следующие")
+        self.btn_clear.clicked.connect(self._clear_upcoming)
+        actions.addWidget(self.btn_clear)
         actions.addStretch(1)
         self.btn_remove = icon_button(render_trash_icon(), "Удалить выбранный трек из очереди", 32)
         self.btn_remove.clicked.connect(self._remove_selected)
@@ -142,10 +154,40 @@ class QueuePanel(QFrame):
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.timeout.connect(self.refresh)
+        self._queue_keys = []
+        self._last_current_index = -1
         audio_player.queue_updated.connect(self._schedule_refresh)
-        audio_player.track_changed.connect(self._schedule_refresh)
+        audio_player.track_changed.connect(self._on_track_changed)
         audio_player.state_changed.connect(self._on_state_changed)
         self.hide()
+
+    @staticmethod
+    def _track_key(track):
+        return (str(getattr(track, "source", "") or ""), str(getattr(track, "track_id", "") or ""))
+
+    def _on_track_changed(self, *args):
+        if not self.isVisible():
+            return
+        queue = self.audio_player.queue
+        new_keys = [self._track_key(t) for t in queue]
+        if new_keys != self._queue_keys or self.track_list.count() != len(queue):
+            self._schedule_refresh()
+            return
+        current = self.audio_player.current_index
+        playing = bool(self.audio_player.is_playing)
+        for idx in {self._last_current_index, current}:
+            if 0 <= idx < self.track_list.count():
+                item = self.track_list.item(idx)
+                widget = self.track_list.itemWidget(item) if item is not None else None
+                if widget is not None and hasattr(widget, "set_row_state"):
+                    widget.set_row_state(idx, idx == current, playing and idx == current)
+        self._last_current_index = current
+        self.status_label.setText(
+            f"Текущий трек {current + 1} из {len(queue)} · далее {max(0, len(queue) - current - 1)}"
+            if queue
+            else "Треки, которые будут звучать дальше"
+        )
+        self._update_actions()
 
     def _schedule_refresh(self, *args):
         if self.isVisible():
@@ -189,6 +231,8 @@ class QueuePanel(QFrame):
         self.empty_state.setVisible(not queue)
         self.count_label.setText(f"{len(queue)} треков")
         current = self.audio_player.current_index
+        self._queue_keys = [self._track_key(t) for t in queue]
+        self._last_current_index = current
         self.status_label.setText(f"Текущий трек {current + 1} из {len(queue)} · далее {max(0, len(queue) - current - 1)}" if queue else "Треки, которые будут звучать дальше")
         self._update_actions()
 
@@ -235,4 +279,13 @@ class QueuePanel(QFrame):
 
     def shutdown(self):
         self._refresh_timer.stop()
+        for sig, slot in (
+            (self.audio_player.queue_updated, self._schedule_refresh),
+            (self.audio_player.track_changed, self._on_track_changed),
+            (self.audio_player.state_changed, self._on_state_changed),
+        ):
+            try:
+                sig.disconnect(slot)
+            except (TypeError, RuntimeError):
+                pass
         self.hide()

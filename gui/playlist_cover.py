@@ -118,8 +118,9 @@ class PlaylistCoverWidget(QWidget):
         self._hovered = False
 
         self._custom_pixmap: Optional[QPixmap] = None
-        self._custom_cache_key: Optional[Tuple[str, int]] = None
-        self._tile_pixmaps = {}
+        self._custom_cache_key: Optional[Tuple[str, Optional[int]]] = None
+        self._tile_pixmaps: dict[Tuple[str, int], QPixmap] = {}
+        self._tile_cache_px = 0
         self._colors = get_system_theme_colors()
         self._fallback_artwork = CollectionArtwork(self._mode)
         self._fallback_artwork.hide()
@@ -144,6 +145,8 @@ class PlaylistCoverWidget(QWidget):
         else:
             self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
+        self._tile_cache_px = self._tile_pixel_size()
+        self._refresh_custom_pixmap()
         self._request_missing_covers()
 
     def set_cover_data(
@@ -173,11 +176,13 @@ class PlaylistCoverWidget(QWidget):
             self._custom_path = new_custom
             self._custom_pixmap = None
             self._custom_cache_key = None
+            self._refresh_custom_pixmap()
         if new_urls != self._cover_urls or new_pool != self._cover_pool:
             self._cover_urls = new_urls
             self._cover_pool = new_pool
             self._failed_urls.clear()
-            self._tile_pixmaps = {u: p for u, p in self._tile_pixmaps.items() if u in new_urls}
+            new_url_set = set(new_urls)
+            self._tile_pixmaps = {k: p for k, p in self._tile_pixmaps.items() if k[0] in new_url_set}
         self._request_missing_covers()
         self.update()
 
@@ -191,42 +196,55 @@ class PlaylistCoverWidget(QWidget):
         self._custom_cache_key = None
         self._tile_pixmaps.clear()
         self._fallback_artwork.refresh_theme()
+        self._refresh_custom_pixmap()
+        self._request_missing_covers()
         self.update()
 
     def _has_valid_custom_path(self) -> bool:
-        if not self._custom_path:
-            return False
-        try:
-            return Path(self._custom_path).is_file()
-        except OSError:
-            return False
+        return self._custom_pixmap is not None and not self._custom_pixmap.isNull()
 
-    def _load_custom_pixmap(self) -> Optional[QPixmap]:
+    def _refresh_custom_pixmap(self) -> Optional[QPixmap]:
         if not self._custom_path:
-            return None
-        try:
-            path = Path(self._custom_path)
-            if not path.is_file():
-                return None
-            mtime_ns = path.stat().st_mtime_ns
-        except OSError:
-            return None
-        key = (self._custom_path, mtime_ns)
-        if self._custom_cache_key == key and self._custom_pixmap is not None and not self._custom_pixmap.isNull():
-            return self._custom_pixmap
-        pix = QPixmap(self._custom_path)
-        if pix.isNull():
             self._custom_pixmap = None
             self._custom_cache_key = None
             return None
-        self._custom_pixmap = pix
+        try:
+            path = Path(self._custom_path)
+            st = path.stat()
+            if not path.is_file():
+                self._custom_pixmap = None
+                self._custom_cache_key = (self._custom_path, None)
+                return None
+            mtime_ns = st.st_mtime_ns
+        except OSError:
+            self._custom_pixmap = None
+            self._custom_cache_key = (self._custom_path, None)
+            return None
+        key = (self._custom_path, mtime_ns)
+        if self._custom_cache_key == key:
+            return self._custom_pixmap
+        pix = QPixmap(self._custom_path)
         self._custom_cache_key = key
-        return pix
+        self._custom_pixmap = None if pix.isNull() else pix
+        return self._custom_pixmap
+
+    def _load_custom_pixmap(self) -> Optional[QPixmap]:
+        """Return cached custom cover pixmap without doing filesystem I/O in paintEvent."""
+        return self._custom_pixmap
 
     def _tile_pixel_size(self) -> int:
         w = max(24, self.width() or 128)
         h = max(24, self.height() or 128)
         return max(32, min(256, max(w, h)))
+
+    def _get_tile_pixmap(self, url: str, tile_px: int) -> Optional[QPixmap]:
+        pix = self._tile_pixmaps.get((url, tile_px))
+        if pix is not None and not pix.isNull():
+            return pix
+        for (k_url, _k_px), candidate in self._tile_pixmaps.items():
+            if k_url == url and not candidate.isNull():
+                return candidate
+        return None
 
     def _request_missing_covers(self):
         if self._has_valid_custom_path() or not self._cover_urls:
@@ -234,16 +252,18 @@ class PlaylistCoverWidget(QWidget):
         if self._loader._closed:
             return
         tile_px = self._tile_pixel_size()
+        self._tile_cache_px = tile_px
         for url in self._cover_urls:
-            if url in self._tile_pixmaps and not self._tile_pixmaps[url].isNull():
+            key = (url, tile_px)
+            if key in self._tile_pixmaps and not self._tile_pixmaps[key].isNull():
                 continue
             pix = self._loader.get_cover(url, size=tile_px, radius=0, async_disk=True)
             if pix is not None and not pix.isNull():
-                self._tile_pixmaps[url] = pix
+                self._tile_pixmaps[key] = pix
 
     def _on_cover_loaded(self, url: str, pixmap: QPixmap):
         if url in self._cover_urls and not pixmap.isNull():
-            self._tile_pixmaps[url] = pixmap
+            self._tile_pixmaps[(url, self._tile_pixel_size())] = pixmap
             self.update()
 
     def _on_cover_failed(self, url: str):
@@ -258,12 +278,20 @@ class PlaylistCoverWidget(QWidget):
             return
         idx = self._cover_urls.index(url)
         self._cover_urls[idx] = replacement
-        self._tile_pixmaps.pop(url, None)
+        self._tile_pixmaps = {k: p for k, p in self._tile_pixmaps.items() if k[0] != url}
         if not self._loader._closed:
-            pix = self._loader.get_cover(replacement, size=self._tile_pixel_size(), radius=0, async_disk=True)
+            tile_px = self._tile_pixel_size()
+            pix = self._loader.get_cover(replacement, size=tile_px, radius=0, async_disk=True)
             if pix is not None and not pix.isNull():
-                self._tile_pixmaps[replacement] = pix
+                self._tile_pixmaps[(replacement, tile_px)] = pix
         self.update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        tile_px = self._tile_pixel_size()
+        if tile_px != self._tile_cache_px:
+            self._tile_cache_px = tile_px
+            self._request_missing_covers()
 
     @staticmethod
     def _draw_cover_pixmap(painter: QPainter, target: QRectF, pixmap: QPixmap):
@@ -327,9 +355,10 @@ class PlaylistCoverWidget(QWidget):
             painter.setClipPath(clip)
             painter.fillRect(bounds, _SEAM_COLOR)
             gap = 1.0 if min(w, h) >= 18 else 0.5
+            tile_px = self._tile_pixel_size()
             rects = _compute_mosaic_rects(len(self._cover_urls), float(w), float(h), gap=gap)
             for url, rect in zip(self._cover_urls, rects):
-                pix = self._tile_pixmaps.get(url)
+                pix = self._get_tile_pixmap(url, tile_px)
                 if pix is not None and not pix.isNull():
                     self._draw_cover_pixmap(painter, rect, pix)
                 else:

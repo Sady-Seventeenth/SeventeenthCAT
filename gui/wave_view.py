@@ -1,5 +1,6 @@
 """Native home page: original animated cat, real spectrum and personal music."""
 
+import copy
 import json
 import math
 import random
@@ -9,26 +10,16 @@ from pathlib import Path
 
 from PyQt6.QtCore import Qt, QPointF, QRectF, QTimer, QSignalBlocker, pyqtSignal, QPropertyAnimation, QEasingCurve
 from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QLinearGradient, QPixmap, QRadialGradient
-from PyQt6.QtWidgets import (
-    QWidget, QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QListWidget, QSizePolicy,
-)
+from PyQt6.QtWidgets import QWidget, QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QSizePolicy
 
 from core.stats_manager import StatsManager, FAVORITES_PLAYLIST_ID
 from core.config import load_config
 from core.tasks import TaskRunner
 from core.theme_manager import get_system_theme_colors
-from core.wave import (
-    MOODS, DIVERSITIES, LANGUAGES, DEFAULT_PRESET, BUILTIN_PRESETS,
-    active_preset, normalize_preset, save_active_preset, fetch_wave_batch, get_presets,
-)
+from core.wave import MOODS, DIVERSITIES, LANGUAGES, DEFAULT_PRESET, active_preset, normalize_preset, save_active_preset, fetch_wave_batch, get_presets
 from .components import ClickableArtistLabel, ElidingLabel, EmptyState, ResponsiveListWidget, SmoothScrollArea, icon_button, section_header, WheelSafeComboBox, frame_interval_ms
-from .mascot import (
-    CatMascotWidget, CollectionArtwork, draw_background_stars, draw_star, draw_paw,
-    draw_heart_outline, draw_music_note, draw_sparkle)
-from .doodles import (
-    DoodleBadge, decoration_color, draw_ambient_doodles, draw_doodle, draw_hero_doodles,
-    refresh_doodle_widgets, warm_theme_cache)
+from .mascot import CatMascotWidget
+from .doodles import decoration_color, draw_doodle, refresh_doodle_widgets, warm_theme_cache
 from .playlist_cover import PlaylistCoverWidget
 from .search_view import populate_tracks, track_signature
 from .wave_presets_dialog import WavePresetsDialog
@@ -908,7 +899,7 @@ class HeroBannerWidget(QFrame):
         column.setContentsMargins(0, 14, 0, 8)
         column.setSpacing(6)
         column.addStretch()
-        self.title_label = ElidingLabel("SeventeethCAT")
+        self.title_label = ElidingLabel("SeventeenthCAT")
         self.title_label.setObjectName("HeroTitle")
         self.title_label.setMinimumHeight(39)
         column.addWidget(self.title_label)
@@ -1026,19 +1017,21 @@ class HeroBannerWidget(QFrame):
         if not hasattr(self, "visualizer"):
             return
         width, height = max(1, self.width()), max(1, self.height())
-        text_width = max(260, min(360, round(width * 0.30)))
+        text_x = 24 if width < 760 else 30
+        text_width = max(242, min(350, round(width * 0.33)))
         text_height = min(230, max(180, height - 84))
         self.text_widget.setFixedWidth(text_width)
-        self.text_widget.setGeometry(30, max(34, height - text_height - 20), text_width, text_height)
+        self.text_widget.setGeometry(text_x, max(34, height - text_height - 20), text_width, text_height)
 
-        # Anchor the pixel cat flush to the bottom edge, preserving dynamic canvas aspect ratio.
+        # Anchor the pixel cat flush to the bottom edge without overlapping hero text.
         cat_aspect = float(getattr(self.cat_mascot, "_canvas_w", 480) or 480) / max(
             1.0, float(getattr(self.cat_mascot, "_canvas_h", 372) or 372)
         )
-        cat_height = min(height, max(250, round(height * 0.96)))
+        min_cat_x = text_x + text_width + 6
+        avail_cat_w = max(180, width - min_cat_x - 6)
+        cat_height = min(height, max(210, round(height * 0.96)), round(avail_cat_w / cat_aspect))
         cat_width = max(1, round(cat_height * cat_aspect))
-        cat_x = round(width * 0.56 - cat_width / 2.0)
-        cat_x = min(max(round(width * 0.24), cat_x), max(0, width - cat_width - 8))
+        cat_x = max(min_cat_x, min(round(width * 0.56 - cat_width / 2.0), max(min_cat_x, width - cat_width - 6)))
         cat_y = height - cat_height
         self.cat_mascot.setGeometry(cat_x, cat_y, cat_width, cat_height)
 
@@ -1333,6 +1326,7 @@ class WaveView(QWidget):
         self._collections_signature = None
         self._window_active = True
         self._page_visible = True
+        self._external_suspend_reasons = set()
         # Freeze expensive mascot/spectrum work while the wheel is moving; the
         # timers resume once the scroll has been idle for ~140 ms.
         self._scroll_idle_timer = QTimer(self)
@@ -1446,7 +1440,7 @@ class WaveView(QWidget):
         super().showEvent(event)
         self._page_visible = True
         self._scroll_idle_timer.stop()
-        self._apply_animation_visibility(self.scroll.verticalScrollBar().value())
+        self._sync_render_suspension()
         if self._personal_dirty:
             self._refresh_personal_music()
 
@@ -1564,7 +1558,7 @@ class WaveView(QWidget):
             return
         continue_playing = ((self._fetching and not self._wave_active) or
                             (self._wave_active and self.audio_player and
-                             (self.audio_player._want_play or self._resume_when_ready)))
+                             (self.audio_player.wants_play or self._resume_when_ready)))
         save_active_preset(preset)
         self._refresh_presets()
         self.hero_banner.preset_label.setText(preset_description(preset))
@@ -1658,10 +1652,7 @@ class WaveView(QWidget):
         self._refilling = True
         generation = self._generation
         exclude = [track.track_id for track in player.queue]
-        session = dict(self._session)
-        for list_key in ("used_seeds", "seen_signatures", "last_artists"):
-            if isinstance(session.get(list_key), list):
-                session[list_key] = list(session[list_key])
+        session = copy.deepcopy(self._session)
         preset = dict(self._playing_preset)
         self._task = self.runner.submit(
             lambda: fetch_wave_batch(self.ym_backend, preset, session, exclude,
@@ -1754,14 +1745,14 @@ class WaveView(QWidget):
             return
         button.setEnabled(True)
         if artist_wave and self.audio_player:
-            playing = bool(self.audio_player.is_playing or (self.audio_player.is_loading and self.audio_player._want_play))
+            playing = bool(self.audio_player.is_playing or (self.audio_player.is_loading and self.audio_player.wants_play))
             button.setText("Пауза" if playing else "Слушать")
             button.setIcon(render_pause_icon(color="#131713", size=18) if playing else render_play_icon(color="#131713", size=18))
             button.setToolTip(f"Пауза волны артиста ({artist_wave['name']})" if playing else f"Продолжить волну артиста ({artist_wave['name']})")
             return
         current_preset = self._playing_preset == preset_parameters(active_preset())
         playing = self._wave_active and current_preset and self.audio_player and (
-            self._resume_when_ready or self.audio_player.is_playing or (self.audio_player.is_loading and self.audio_player._want_play))
+            self._resume_when_ready or self.audio_player.is_playing or (self.audio_player.is_loading and self.audio_player.wants_play))
         button.setText("Пауза" if playing else "Слушать")
         button.setIcon(render_pause_icon(color="#131713", size=18) if playing else render_play_icon(color="#131713", size=18))
         button.setToolTip("Пауза моей волны" if playing else "Запустить мою волну с выбранным пресетом")
@@ -1777,17 +1768,35 @@ class WaveView(QWidget):
             self.cat_mascot.trigger_like_reaction()
         self._schedule_refresh()
 
-    def _on_scroll_changed(self, value):
-        if not (self._window_active and self._page_visible):
-            self._scroll_idle_timer.stop()
+    def set_external_render_suspended(self, reason, suspended):
+        reason = str(reason or "").strip()
+        if not reason:
+            return
+        if suspended:
+            self._external_suspend_reasons.add(reason)
+        else:
+            self._external_suspend_reasons.discard(reason)
+        self._sync_render_suspension()
+
+    def _sync_render_suspension(self):
+        if (
+            not (self._window_active and self._page_visible)
+            or bool(self._external_suspend_reasons)
+            or self._scroll_idle_timer.isActive()
+        ):
             self.cat_mascot.set_render_suspended(True)
             self.visualizer.set_render_suspended(True)
             self.hero_banner.set_render_suspended(True)
             return
-        self.cat_mascot.set_render_suspended(True)
-        self.visualizer.set_render_suspended(True)
-        self.hero_banner.set_render_suspended(True)
+        self._apply_animation_visibility(self.scroll.verticalScrollBar().value())
+
+    def _on_scroll_changed(self, value):
+        if not (self._window_active and self._page_visible):
+            self._scroll_idle_timer.stop()
+            self._sync_render_suspension()
+            return
         self._scroll_idle_timer.start()
+        self._sync_render_suspension()
 
     def _apply_animation_visibility(self, value):
         cat_bottom = self.hero_banner.cat_mascot.geometry().bottom()
@@ -1800,30 +1809,21 @@ class WaveView(QWidget):
         self.hero_banner.set_render_suspended(vis_suspended)
 
     def _resume_animations_after_scroll(self):
-        if not (self._window_active and self._page_visible):
-            return
-        self._apply_animation_visibility(self.scroll.verticalScrollBar().value())
+        self._sync_render_suspension()
 
     def set_window_active(self, active):
         active = bool(active)
         if active == self._window_active:
             return
         self._window_active = active
-        value = self.scroll.verticalScrollBar().value()
-        if active and self._page_visible:
-            self._apply_animation_visibility(value)
-        else:
+        if not (active and self._page_visible):
             self._scroll_idle_timer.stop()
-            self.cat_mascot.set_render_suspended(True)
-            self.visualizer.set_render_suspended(True)
-            self.hero_banner.set_render_suspended(True)
+        self._sync_render_suspension()
 
     def hideEvent(self, event):
         self._page_visible = False
         self._scroll_idle_timer.stop()
-        self.cat_mascot.set_render_suspended(True)
-        self.visualizer.set_render_suspended(True)
-        self.hero_banner.set_render_suspended(True)
+        self._sync_render_suspension()
         super().hideEvent(event)
 
     def set_cat_liked(self, liked, animate=True):

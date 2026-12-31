@@ -154,8 +154,9 @@ class SMTCBridge(QObject):
         except Exception:
             logger.debug("Ignored exception in %s", "set_track", exc_info=True)
 
-    def set_state(self, playing: bool, position_ms: int = 0, duration_ms: int = 0):
+    def set_state(self, playing: bool, position_ms: int = 0, duration_ms: int = 0, stopped: bool = False):
         self._playing = bool(playing)
+        self._stopped = bool(stopped) and not self._playing
         self._position_ms = max(0, int(position_ms or 0))
         if duration_ms:
             self._duration_ms = max(0, int(duration_ms))
@@ -193,6 +194,8 @@ class SMTCBridge(QObject):
         try:
             if self._playing:
                 self._smtc.playback_status = wmedia.MediaPlaybackStatus.PLAYING
+            elif getattr(self, "_stopped", False):
+                self._smtc.playback_status = wmedia.MediaPlaybackStatus.STOPPED
             else:
                 self._smtc.playback_status = wmedia.MediaPlaybackStatus.PAUSED
         except Exception:

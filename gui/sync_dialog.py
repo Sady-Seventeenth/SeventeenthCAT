@@ -2,20 +2,18 @@
 
 import logging
 import threading
-from typing import List, Optional
+from typing import Optional
 
-from PyQt6.QtCore import Qt, pyqtSignal, QObject
+from PyQt6.QtCore import pyqtSignal, QObject
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QProgressBar, QListWidget, QListWidgetItem, QFrame,
-    QScrollArea, QWidget, QMessageBox
 )
 
 from core.sync_manager import SyncManager, SyncResult, SyncMatchItem
 from core.tasks import TaskRunner
-from core.deduplicator import UnifiedTrack
-from .components import EmptyState
+from core.theme_manager import get_system_theme_colors
 
 logger = logging.getLogger(__name__)
 
@@ -39,61 +37,56 @@ class SyncDialog(QDialog):
         self.sync_result: Optional[SyncResult] = None
         self._cancel_event = threading.Event()
         self._is_running = False
+        self._closed = False
         self.runner = TaskRunner.get_instance()
         self._task = None
 
-        self.setWindowTitle("Синхронизация библиотек (ЯМ ➔ SoundCloud)")
+        self.setWindowTitle("Импорт и сопоставление библиотек")
         self.setMinimumSize(680, 560)
         self.resize(720, 600)
-        self.setStyleSheet("""
-            QDialog {
-                background-color: #121214;
-                color: #e4e4e7;
-                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-            }
-            QFrame#MetricCard {
-                background-color: #18181b;
-                border: 1px solid #27272a;
+        colors = get_system_theme_colors()
+        accent = colors.get("accent_1", "#550000")
+        panel = colors.get("bg_panel", "#151a17")
+        card = colors.get("bg_card", "#1b201c")
+        dark = colors.get("bg_dark", "#101512")
+        border = colors.get("border", "#2e3731")
+        muted = colors.get("muted", "#9aaba4")
+        self.setStyleSheet(f"""
+            QDialog {{ background-color: {dark}; color: #f1f2ef; }}
+            QFrame#MetricCard {{
+                background-color: {card};
+                border: 1px solid {border};
                 border-radius: 10px;
                 padding: 10px 14px;
-            }
-            QLabel#MetricVal {
-                font-size: 20px;
-                font-weight: 700;
-                color: #f4f4f5;
-            }
-            QLabel#MetricLbl {
-                font-size: 12px;
-                color: #a1a1aa;
-            }
-            QProgressBar {
-                background-color: #1f1f23;
-                border: 1px solid #27272a;
+            }}
+            QLabel#MetricVal {{ font-size: 20px; font-weight: 700; color: #f1f2ef; }}
+            QLabel#MetricLbl {{ font-size: 12px; color: {muted}; }}
+            QProgressBar {{
+                background-color: {card};
+                border: 1px solid {border};
                 border-radius: 6px;
                 height: 12px;
                 text-align: center;
                 color: transparent;
-            }
-            QProgressBar::chunk {
-                background-color: #ff5500;
+            }}
+            QProgressBar::chunk {{
+                background-color: {accent};
                 border-radius: 5px;
-            }
-            QListWidget#LogList {
-                background-color: #18181b;
-                border: 1px solid #27272a;
+            }}
+            QListWidget#LogList {{
+                background-color: {panel};
+                border: 1px solid {border};
                 border-radius: 10px;
                 padding: 6px;
-                color: #e4e4e7;
+                color: #f1f2ef;
                 font-size: 13px;
-            }
-            QListWidget#LogList::item {
+            }}
+            QListWidget#LogList::item {{
                 padding: 6px 10px;
                 border-radius: 6px;
                 margin-bottom: 2px;
-            }
-            QListWidget#LogList::item:hover {
-                background-color: #27272a;
-            }
+            }}
+            QListWidget#LogList::item:hover {{ background-color: {card}; }}
         """)
 
         layout = QVBoxLayout(self)
@@ -103,10 +96,11 @@ class SyncDialog(QDialog):
         # Header
         header_layout = QVBoxLayout()
         header_layout.setSpacing(4)
-        title = QLabel("Синхронизация библиотек")
-        title.setStyleSheet("font-size: 20px; font-weight: 700; color: #ffffff;")
+        title = QLabel("Импорт и сопоставление библиотек")
+        title.setObjectName("PageTitle")
         subtitle = QLabel("Находит треки из Яндекс Музыки в SoundCloud и добавляет их в локальную библиотеку. Лайки в аккаунте ставятся сердечком при прослушивании.")
-        subtitle.setStyleSheet("font-size: 13px; color: #a1a1aa;")
+        subtitle.setObjectName("MutedLabel")
+        subtitle.setWordWrap(True)
         header_layout.addWidget(title)
         header_layout.addWidget(subtitle)
         layout.addLayout(header_layout)
@@ -116,7 +110,7 @@ class SyncDialog(QDialog):
         metrics_row.setSpacing(10)
 
         self.card_ym = self._create_metric_card("В Яндексе", "0", "#38bdf8")
-        self.card_existing = self._create_metric_card("Уже в SoundCloud", "0", "#a1a1aa")
+        self.card_existing = self._create_metric_card("Уже в SoundCloud", "0", muted)
         self.card_found = self._create_metric_card("Найдено новых", "0", "#22c55e")
         self.card_missing = self._create_metric_card("Не найдено", "0", "#f43f5e")
 
@@ -129,8 +123,8 @@ class SyncDialog(QDialog):
         # Progress bar & status label
         progress_box = QVBoxLayout()
         progress_box.setSpacing(6)
-        self.status_lbl = QLabel("Нажми «Начать синхронизацию» для сканирования и поиска совпадений.")
-        self.status_lbl.setStyleSheet("font-size: 13px; color: #d4d4d8;")
+        self.status_lbl = QLabel("Нажми «Найти и импортировать» для сопоставления треков ЯМ в локальной библиотеке.")
+        self.status_lbl.setWordWrap(True)
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
@@ -150,40 +144,11 @@ class SyncDialog(QDialog):
         btn_row.addStretch(1)
 
         self.btn_cancel = QPushButton("Отмена")
-        self.btn_cancel.setStyleSheet("""
-            QPushButton {
-                background-color: #27272a;
-                color: #e4e4e7;
-                border: 1px solid #3f3f46;
-                border-radius: 8px;
-                padding: 8px 18px;
-                font-weight: 600;
-            }
-            QPushButton:hover {
-                background-color: #3f3f46;
-            }
-        """)
         self.btn_cancel.clicked.connect(self._on_cancel_clicked)
         btn_row.addWidget(self.btn_cancel)
 
-        self.btn_start = QPushButton("Начать синхронизацию")
-        self.btn_start.setStyleSheet("""
-            QPushButton {
-                background-color: #ff5500;
-                color: #ffffff;
-                border: none;
-                border-radius: 8px;
-                padding: 8px 22px;
-                font-weight: 700;
-            }
-            QPushButton:hover {
-                background-color: #ff661a;
-            }
-            QPushButton:disabled {
-                background-color: #3f3f46;
-                color: #71717a;
-            }
-        """)
+        self.btn_start = QPushButton("Найти и импортировать")
+        self.btn_start.setProperty("class", "accent-btn")
         self.btn_start.clicked.connect(self.start_sync)
         btn_row.addWidget(self.btn_start)
 
@@ -236,42 +201,60 @@ class SyncDialog(QDialog):
 
         def worker():
             try:
-                # 1. Fetch fresh likes
+                # 1. Fetch fresh likes (SQLite writes happen back on the GUI thread)
                 favs = self.sync_manager.stats.get_local_favorites()
                 ym_tracks = [t for t in favs if t.source != "soundcloud"]
                 sc_tracks = [t for t in favs if t.source == "soundcloud"]
+                cloud_sc = []
 
-                # If cloud likes available, load them
+                # If cloud likes available, fetch them here and merge in memory
                 if self.fb_backend and self.fb_backend.is_authorized:
                     try:
-                        cloud_sc = self.fb_backend.get_user_likes(limit=None)
-                        if cloud_sc:
-                            self.sync_manager.stats.import_cloud_favorites(cloud_sc)
-                            favs = self.sync_manager.stats.get_local_favorites()
-                            sc_tracks = [t for t in favs if t.source == "soundcloud"]
+                        fetched = self.fb_backend.get_user_likes(limit=None)
+                        if fetched:
+                            cloud_sc = list(fetched)
+                            existing_ids = {t.track_id for t in sc_tracks}
+                            for item in cloud_sc:
+                                if item.track_id not in existing_ids:
+                                    sc_tracks.append(item)
+                                    existing_ids.add(item.track_id)
                     except Exception as e:
                         logger.warning("Could not fetch cloud SC likes: %s", e)
+
+                def _emit_progress(cur, tot, item):
+                    if self._cancel_event.is_set() or self._closed:
+                        return
+                    try:
+                        self._signals.progress.emit(cur, tot, item)
+                    except RuntimeError:
+                        pass
 
                 result = self.sync_manager.scan_and_match(
                     ym_tracks=ym_tracks,
                     sc_tracks=sc_tracks,
-                    progress_cb=lambda cur, tot, item: self._signals.progress.emit(cur, tot, item),
+                    progress_cb=_emit_progress,
                     cancel_event=self._cancel_event
                 )
-                return result
+                return result, cloud_sc
             except Exception as e:
                 logger.exception("Sync failed: %s", e)
                 raise
 
-        def on_result(result):
+        def on_result(payload):
             self._task = None
-            if not self._is_running:
+            if not self._is_running or self._closed:
                 return
+            result, cloud_sc = payload
+            if cloud_sc:
+                try:
+                    self.sync_manager.stats.import_cloud_favorites(cloud_sc)
+                except Exception as e:
+                    logger.warning("Could not persist cloud SC likes: %s", e)
             self._on_finished(result)
 
         def on_error(error):
             self._task = None
-            if not self._is_running:
+            if not self._is_running or self._closed:
                 return
             self._on_error(str(error))
 
@@ -287,10 +270,12 @@ class SyncDialog(QDialog):
             self._task = None
 
     def closeEvent(self, event):
+        self._closed = True
         self._cancel_running()
         super().closeEvent(event)
 
     def reject(self):
+        self._closed = True
         self._cancel_running()
         super().reject()
 

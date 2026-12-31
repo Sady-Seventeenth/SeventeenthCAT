@@ -52,16 +52,13 @@ def get_app_icon() -> QIcon:
     painter.end()
     return QIcon(pix)
 
-def create_tray_icon() -> QIcon:
-    return get_app_icon()
-
 class PlayerTray(QSystemTrayIcon):
     def __init__(self, main_window, audio_player: AudioPlayer, parent=None):
         super().__init__(get_app_icon(), parent)
         self.main_window = main_window
         self.audio_player = audio_player
 
-        self.setToolTip("SeventeethCAT")
+        self.setToolTip("SeventeenthCAT")
 
         # Vector icons for tray context menu
         self.icon_play = render_play_icon(color="#FFFFFF", size=15)
@@ -142,7 +139,7 @@ class PlayerTray(QSystemTrayIcon):
             self._toggle_window()
 
     def _on_state_changed(self, is_playing: bool):
-        if is_playing or (self.audio_player.is_loading and self.audio_player._want_play):
+        if is_playing or (self.audio_player.is_loading and self.audio_player.wants_play):
             self.action_play_pause.setIcon(self.icon_pause)
             self.action_play_pause.setText("Пауза")
         else:
@@ -152,7 +149,7 @@ class PlayerTray(QSystemTrayIcon):
     def _on_track_changed(self, track):
         if track is None:
             self.action_track_info.setText("Ничего не играет")
-            self.setToolTip("SeventeethCAT")
+            self.setToolTip("SeventeenthCAT")
             return
         info = f"{track.artist} — {track.title}"
         self.action_track_info.setText(info[:22] + ("…" if len(info) > 22 else ""))

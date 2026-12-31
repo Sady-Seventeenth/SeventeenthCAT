@@ -3,14 +3,9 @@
 import re
 from contextlib import contextmanager
 
-from PyQt6.QtCore import Qt, QSize, QPoint, QPointF, QRectF, QEvent, QObject, QTimer, QPropertyAnimation, QEasingCurve, pyqtSignal
-from PyQt6.QtGui import QPainter, QPalette, QColor, QPen, QPixmap
-from PyQt6.QtWidgets import (
-    QApplication, QWidget, QAbstractButton,
-    QFrame, QHBoxLayout, QVBoxLayout, QLabel, QPushButton, QSizePolicy,
-    QStyleOption, QStyle, QStyleOptionSlider, QSlider, QComboBox, QAbstractScrollArea, QToolTip,
-    QAbstractItemView, QListWidget, QScrollArea, QMenu,
-)
+from PyQt6.QtCore import Qt, QSize, QPoint, QPointF, QEvent, QObject, QTimer, QPropertyAnimation, QEasingCurve, pyqtSignal
+from PyQt6.QtGui import QPainter, QPalette, QColor, QPen
+from PyQt6.QtWidgets import QApplication, QWidget, QAbstractButton, QFrame, QHBoxLayout, QVBoxLayout, QLabel, QPushButton, QSizePolicy, QStyle, QStyleOptionSlider, QSlider, QComboBox, QToolTip, QAbstractItemView, QListWidget, QScrollArea, QMenu
 
 from core.theme_manager import get_system_theme_colors
 
@@ -168,7 +163,7 @@ class SmoothScrollAnimator(QObject):
         """Snap any in-flight animation to its end immediately."""
         if self._anim.state() == QPropertyAnimation.State.Running:
             self._anim.stop()
-            self._sb.setValue(self._sb.value())
+            self._sb.setValue(int(round(self._target)))
 
 
 class SmoothScrollArea(QScrollArea):

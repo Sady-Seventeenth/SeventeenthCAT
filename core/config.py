@@ -1,6 +1,7 @@
 import json
 import os
 import shutil
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -16,10 +17,15 @@ def _resolve_config_dir() -> Path:
         try:
             legacy.rename(target)
         except OSError:
+            staging = target.with_name(f"{target.name}.migrating")
             try:
-                shutil.copytree(legacy, target, dirs_exist_ok=True)
+                if staging.exists():
+                    shutil.rmtree(staging, ignore_errors=True)
+                shutil.copytree(legacy, staging)
+                staging.rename(target)
             except OSError:
-                pass
+                if staging.exists():
+                    shutil.rmtree(staging, ignore_errors=True)
     return target
 
 
@@ -33,9 +39,6 @@ _config_checked_at = 0.0
 DEFAULT_CONFIG = {
     "yandex_token": "",
     "soundcloud_token": "",
-    # DataDome session cookie captured from the browser; SoundCloud's write
-    # endpoints (likes) answer 403 without it.
-    "soundcloud_datadome": "",
     "proxy": "",
     "volume": 80,
     "repeat": False,
@@ -98,14 +101,33 @@ def save_config(cfg: dict):
     global _config_cache, _config_signature, _config_checked_at
     with _config_lock:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = CONFIG_FILE.with_suffix(".json.tmp")
-        with tmp.open("w", encoding="utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=2)
-        tmp.replace(CONFIG_FILE)
-        stat = CONFIG_FILE.stat()
-        _config_cache = {**DEFAULT_CONFIG, **cfg}
-        _config_signature = (stat.st_mtime_ns, stat.st_size)
-        _config_checked_at = time.monotonic()
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=CONFIG_DIR,
+                prefix="config.",
+                suffix=".tmp",
+                delete=False,
+            ) as f:
+                tmp_path = Path(f.name)
+                json.dump(cfg, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, CONFIG_FILE)
+            tmp_path = None
+            stat = CONFIG_FILE.stat()
+            _config_cache = {**DEFAULT_CONFIG, **cfg}
+            _config_signature = (stat.st_mtime_ns, stat.st_size)
+            _config_checked_at = time.monotonic()
+        except Exception:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
 
 
 def update_config(**changes) -> dict:

@@ -212,6 +212,7 @@ class RemoteDialog(QDialog):
         super().done(result)
 
     def _disconnect_server(self) -> None:
+        self._copy_timer.stop()
         if self._connected_clients_signal:
             self._connected_clients_signal = False
             try:

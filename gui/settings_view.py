@@ -18,7 +18,7 @@ from core.version import APP_VERSION
 logger = logging.getLogger(__name__)
 from core.tasks import TaskRunner
 from .styles import apply_application_theme, resolved_font_family
-from .components import PageHeader, repolish, SmoothScrollArea, WheelSafeComboBox, WheelSafeSlider
+from .components import PageHeader, repolish, SmoothScrollArea, WheelSafeComboBox
 from .equalizer_widget import EqualizerWidget
 
 
@@ -138,9 +138,6 @@ class SettingsView(QWidget):
         self.btn_sync_theme = QPushButton("Обновить из обоев")
         self.btn_sync_theme.clicked.connect(self._sync_theme)
         theme_actions.addWidget(self.btn_sync_theme)
-        self.btn_wallpaper_accent = QPushButton("Вернуть цвета обоев")
-        self.btn_wallpaper_accent.clicked.connect(self._use_wallpaper_accent)
-        theme_actions.addWidget(self.btn_wallpaper_accent)
         theme_actions.addStretch()
         theme.addLayout(theme_actions)
         appearance.addWidget(self.card_theme)
@@ -149,7 +146,7 @@ class SettingsView(QWidget):
         self.combo_font = WheelSafeComboBox()
         self.combo_font.setAccessibleName("Шрифт интерфейса")
         self.combo_font.setItemDelegate(FontComboBoxDelegate(self.combo_font))
-        recommended = [self.cfg.get("font_family", "Calibri"), "Ndot 55", "Calibri", "Segoe UI", "Arial"]
+        recommended = [self.cfg.get("font_family", "Ndot 55"), "Ndot 55", "Calibri", "Segoe UI", "Arial"]
         families = list(dict.fromkeys(recommended + sorted(f for f in QFontDatabase.families() if f != "Ndot")))
         self.combo_font.addItems(families)
         self.combo_font.setCurrentText(self.cfg.get("font_family", "Ndot 55"))
@@ -159,7 +156,7 @@ class SettingsView(QWidget):
         self.chk_accent_only.setChecked(self.cfg.get("font_accent_only", True))
         self.chk_accent_only.toggled.connect(self._schedule_appearance)
         fonts.addWidget(self.chk_accent_only)
-        self.font_preview = QLabel("SeventeethCAT · Music for you\nРусский текст · Моя волна · Пресеты")
+        self.font_preview = QLabel("SeventeenthCAT · Music for you\nРусский текст · Моя волна · Пресеты")
         self.font_preview.setWordWrap(True)
         self.font_preview.setTextFormat(Qt.TextFormat.PlainText)
         fonts.addWidget(self.font_preview)
@@ -269,8 +266,7 @@ class SettingsView(QWidget):
         sc_account.addWidget(self.sc_account_status)
         sc_desc = self._label("Вход открывает синхронизацию твоих лайков из SoundCloud.")
         sc_account.addWidget(sc_desc)
-        sc_hint = self._label("Как получить токен: в браузере на soundcloud.com нажми F12 → Application (Хранилище) → Cookies → oauth_token")
-        sc_hint.setToolTip("Как получить токен: в браузере на soundcloud.com нажми F12 -> Application (Хранилище) -> Cookies -> oauth_token")
+        sc_hint = self._label("Или вставь cookie oauth_token вручную (F12 → Application → Cookies → soundcloud.com).")
         sc_account.addWidget(sc_hint)
 
         self.input_sc_token = QLineEdit()
@@ -278,7 +274,6 @@ class SettingsView(QWidget):
         self.input_sc_token.setPlaceholderText("OAuth-токен SoundCloud")
         self.input_sc_token.setEchoMode(QLineEdit.EchoMode.Password)
         self.input_sc_token.setText(self.cfg.get("soundcloud_token", ""))
-        self.input_sc_token.setToolTip("Как получить токен: в браузере на soundcloud.com нажми F12 -> Application (Хранилище) -> Cookies -> oauth_token")
         self.input_sc_token.returnPressed.connect(self.save_sc_token)
         sc_account.addWidget(self.input_sc_token)
 
@@ -475,7 +470,6 @@ class SettingsView(QWidget):
             widget.setEnabled(manual)
         self.chk_follow_wallpaper.setEnabled(wallpaper)
         self.btn_sync_theme.setVisible(wallpaper)
-        self.btn_wallpaper_accent.setVisible(not wallpaper)
 
     def _on_accent_source_changed(self, *args):
         self._set_accent_controls()
@@ -731,7 +725,6 @@ class SettingsView(QWidget):
         parent_window = self.window() if hasattr(self, "window") else self
         dialog = SoundCloudLoginDialog(parent_window)
         self._sc_login_dialog = dialog
-        dialog.datadome_received.connect(self._on_sc_datadome_received)
         dialog.token_received.connect(
             lambda token, d=dialog: self.save_sc_token(token, dialog=d)
         )
@@ -741,16 +734,6 @@ class SettingsView(QWidget):
             if self._sc_login_dialog is dialog:
                 self._sc_login_dialog = None
             dialog.deleteLater()
-
-    def _on_sc_datadome_received(self, value: str):
-        """Store the DataDome session cookie captured together with the token."""
-        value = (value or "").strip()
-        if not value:
-            return
-        update_config(soundcloud_datadome=value)
-        if self.fb_backend is not None and hasattr(self.fb_backend, "set_datadome"):
-            self.fb_backend.set_datadome(value)
-        logger.info("SoundCloud: DataDome-cookie сохранён для записи лайков")
 
     def _enable_sc_controls(self):
         self.btn_sc_login.setEnabled(True)
@@ -876,11 +859,9 @@ class SettingsView(QWidget):
         if self._sc_auth_task is not None:
             self.runner.cancel(self._sc_auth_task)
             self._sc_auth_task = None
-        update_config(soundcloud_token="", soundcloud_datadome="")
+        update_config(soundcloud_token="")
         if self.fb_backend:
             self.fb_backend.set_token("")
-            if hasattr(self.fb_backend, "set_datadome"):
-                self.fb_backend.set_datadome("")
         self.input_sc_token.setText("")
         self.input_sc_token.setEnabled(True)
         self.btn_sc_login.setEnabled(True)

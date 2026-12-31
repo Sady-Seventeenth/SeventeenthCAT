@@ -1,7 +1,6 @@
 """Persistent wave presets and real Yandex radio batches."""
 
 import logging
-import random
 
 from core.config import load_config, update_config
 
@@ -77,17 +76,26 @@ def fetch_wave_batch(backend, preset, session=None, exclude_ids=None, fallback_b
     """Called only in a background worker; never on Qt's event thread."""
     preset = normalize_preset(preset)
     from .recommendation_engine import HybridRecommendationEngine
+    created_fb = False
     if fallback_backend is None:
         try:
             from .fallback_backend import FallbackBackend
             fallback_backend = FallbackBackend()
+            created_fb = True
         except Exception:
             fallback_backend = None
 
     is_initial = (session is None)
     engine = HybridRecommendationEngine(backend, fallback_backend)
     batch_limit = 5 if is_initial else 15
-    tracks, new_session = engine.fetch_batch(preset, session, exclude_ids, limit=batch_limit)
+    try:
+        tracks, new_session = engine.fetch_batch(preset, session, exclude_ids, limit=batch_limit)
+    finally:
+        if created_fb and fallback_backend is not None and hasattr(fallback_backend, "shutdown"):
+            try:
+                fallback_backend.shutdown()
+            except Exception:
+                pass
     if not tracks and is_initial:
         raise ValueError("Не удалось подобрать треки для этой волны. Проверьте интернет или смените пресет.")
     return tracks, new_session

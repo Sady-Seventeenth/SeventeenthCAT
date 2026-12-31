@@ -465,8 +465,19 @@ class ArtistView(QWidget):
 
     def _on_tracks_tab_changed(self, index: int):
         target = self.ym_tracks_list if index == 0 else self.sc_tracks_list
+        self._update_play_buttons_labels()
         self._sync_tracks_tabs_height()
         QTimer.singleShot(0, target.sync_item_widget_widths)
+
+    def _update_play_buttons_labels(self):
+        idx = self.tracks_tabs.currentIndex()
+        is_sc = idx == 1
+        src_short = "СК" if is_sc else "ЯМ"
+        src_full = "SoundCloud" if is_sc else "Яндекс Музыки"
+        self.btn_play_artist.setText(f"Слушать ({src_short})")
+        self.btn_play_artist.setToolTip(f"Слушать популярные треки исполнителя из {src_full}")
+        self.btn_shuffle_artist.setText(f"Перемешать ({src_short})")
+        self.btn_shuffle_artist.setToolTip(f"Перемешать треки исполнителя из {src_full}")
 
     def _render_popular_tracks(self, ym_tracks: List[UnifiedTrack], sc_tracks: List[UnifiedTrack]):
         self.tracks_tabs.setTabText(0, f"Яндекс Музыка · {len(ym_tracks)}")
@@ -482,13 +493,21 @@ class ArtistView(QWidget):
             self._populate_track_list(self.ym_tracks_list, ym_tracks)
         else:
             self.ym_tracks_list.clear()
-        self.ym_tracks_list.setFixedHeight(max(62, len(ym_tracks) * 62 + 6))
+        ym_height = sum(
+            max(56, self.ym_tracks_list.item(i).sizeHint().height())
+            for i in range(self.ym_tracks_list.count())
+        ) + 8
+        self.ym_tracks_list.setFixedHeight(max(62, ym_height))
 
         if sc_tracks:
             self._populate_track_list(self.sc_tracks_list, sc_tracks)
         else:
             self.sc_tracks_list.clear()
-        self.sc_tracks_list.setFixedHeight(max(62, len(sc_tracks) * 62 + 6))
+        sc_height = sum(
+            max(56, self.sc_tracks_list.item(i).sizeHint().height())
+            for i in range(self.sc_tracks_list.count())
+        ) + 8
+        self.sc_tracks_list.setFixedHeight(max(62, sc_height))
 
         if len(ym_tracks) == 0 and len(sc_tracks) > 0:
             self.tracks_tabs.setCurrentIndex(1)
@@ -496,6 +515,7 @@ class ArtistView(QWidget):
             self.tracks_tabs.setCurrentIndex(0)
 
         self._sync_tracks_tabs_height()
+        self._update_play_buttons_labels()
         self.tracks_section.show()
         active_list = self.ym_tracks_list if self.tracks_tabs.currentIndex() == 0 else self.sc_tracks_list
         QTimer.singleShot(0, active_list.sync_item_widget_widths)

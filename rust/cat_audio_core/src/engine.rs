@@ -210,6 +210,7 @@ impl CatAudioEngine {
 
     pub fn play_file(&self, path: &str, track_id: u64, start_ms: u64) -> Result<u64, String> {
         self.shared.clear_error();
+        self.clear_spectrum();
         let (tx, rx) = mpsc::channel();
         self.cmd_tx
             .send(DecoderCommand::Play {
@@ -253,16 +254,28 @@ impl CatAudioEngine {
             .playback_state
             .store(STATE_STOPPED, Ordering::Release);
         self.shared.active_gen.fetch_add(1, Ordering::AcqRel);
+        self.clear_spectrum();
         let _ = self.cmd_tx.send(DecoderCommand::Stop);
     }
 
     pub fn seek(&self, pos_ms: u64) -> Result<u64, String> {
+        self.clear_spectrum();
         let (tx, rx) = mpsc::channel();
         self.cmd_tx
             .send(DecoderCommand::Seek { pos_ms, reply: tx })
             .map_err(|_| "Поток декодера остановлен".to_string())?;
         rx.recv()
             .map_err(|_| "Декодер не ответил".to_string())?
+    }
+
+    pub fn clear_spectrum(&self) {
+        let mut drained = [0.0_f32; 4096];
+        if let Ok(mut cons) = self.spec_cons.lock() {
+            while cons.pop_slice(&mut drained) > 0 {}
+        }
+        if let Ok(mut tail) = self.spec_tail.lock() {
+            tail.clear();
+        }
     }
 
     pub fn set_volume(&self, volume: f32) {
@@ -310,6 +323,7 @@ impl CatAudioEngine {
 
     pub fn get_spectrum(&self) -> (Vec<f32>, f32) {
         if self.shared.playback_state.load(Ordering::Acquire) != STATE_PLAYING {
+            self.clear_spectrum();
             return (vec![0.0; 44], 0.0);
         }
 
@@ -368,6 +382,8 @@ struct AudioCallbackCtx {
     cb_duration_ms: u64,
     cb_base_pos_ms: u64,
     cb_track_frames: u64,
+    last_out_l: f32,
+    last_out_r: f32,
     mono_buf: [f32; RT_CHUNK_FRAMES],
 }
 
@@ -397,9 +413,32 @@ impl AudioCallbackCtx {
         let state = self.shared.playback_state.load(Ordering::Acquire);
         if state != STATE_PLAYING {
             self.smooth_volume += (target_vol - self.smooth_volume) * 0.05;
-            for s in output.iter_mut() {
+            let total_frames = output.len() / out_channels;
+            let fade_frames = if self.last_out_l.abs() > 1e-5 || self.last_out_r.abs() > 1e-5 {
+                total_frames.min(64)
+            } else {
+                0
+            };
+            for f in 0..fade_frames {
+                let gain = 1.0 - ((f + 1) as f32 / fade_frames as f32);
+                let l = self.last_out_l * gain;
+                let r = self.last_out_r * gain;
+                let base = f * out_channels;
+                if out_channels == 1 {
+                    output[base] = T::from_sample(0.5 * (l + r));
+                } else {
+                    output[base] = T::from_sample(l);
+                    output[base + 1] = T::from_sample(r);
+                    for ch in 2..out_channels {
+                        output[base + ch] = T::EQUILIBRIUM;
+                    }
+                }
+            }
+            for s in output[fade_frames * out_channels..].iter_mut() {
                 *s = T::EQUILIBRIUM;
             }
+            self.last_out_l = 0.0;
+            self.last_out_r = 0.0;
             return;
         }
 
@@ -451,6 +490,8 @@ impl AudioCallbackCtx {
                         self.smooth_volume += (target_vol - self.smooth_volume) * 0.015;
                         let out_l = (eq_l * self.smooth_volume).clamp(-1.0, 1.0);
                         let out_r = (eq_r * self.smooth_volume).clamp(-1.0, 1.0);
+                        self.last_out_l = out_l;
+                        self.last_out_r = out_r;
 
                         // Feed spectrum pre-volume (post-EQ) so visualizer works at low volume.
                         self.mono_buf[mono_len] = 0.5 * (eq_l + eq_r);
@@ -530,6 +571,8 @@ fn build_output_stream(
         cb_duration_ms: 0,
         cb_base_pos_ms: 0,
         cb_track_frames: 0,
+        last_out_l: 0.0,
+        last_out_r: 0.0,
         mono_buf: [0.0; RT_CHUNK_FRAMES],
     };
 
@@ -665,7 +708,7 @@ fn decoder_loop(
                                 actual_start = ms;
                             }
                             let dur = src.duration_ms;
-                            stream_gen = shared.active_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                            stream_gen = shared.active_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
                             shared.write_snapshot(track_id, dur, actual_start, 0);
                             shared.playback_state.store(STATE_PLAYING, Ordering::Release);
                             pending_frames.push(StreamFrame {
@@ -701,6 +744,10 @@ fn decoder_loop(
                         if let Some((orig_path, orig_id)) = handoff_source.take()
                             && let Ok(reopened) = DecodedAudioSource::open(&orig_path, target_rate)
                         {
+                            if let Some(prev_path) = active_path.take() {
+                                queued_next = Some((prev_path, active_track_id));
+                                preopened_next = None;
+                            }
                             active = Some(reopened);
                             active_path = Some(orig_path);
                             active_track_id = orig_id;
@@ -716,7 +763,7 @@ fn decoder_loop(
                                 eof_sent = false;
                                 let dur = src.duration_ms;
                                 let cur_id = active_track_id;
-                                stream_gen = shared.active_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                                stream_gen = shared.active_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
                                 shared.write_snapshot(cur_id, dur, actual_ms, 0);
                                 pending_frames.push(StreamFrame {
                                     frame_gen: stream_gen,

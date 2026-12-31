@@ -54,7 +54,7 @@ def normalize_equalizer(settings=None):
 
 class EqualizerDSP:
     """Linear-phase FIR, independent channel history and click-free curve changes."""
-    TAPS = 4097
+    TAPS = 1025
 
     def __init__(self, settings=None):
         self.settings = normalize_equalizer(settings)
@@ -89,8 +89,8 @@ class EqualizerDSP:
 
     def _make_kernel(self, sample_rate):
         # Evaluate real peaking-EQ curves, then window their symmetric impulse.
-        # A 4097-tap kernel adds ~43 ms at 48 kHz, not a whole-track re-encode.
-        size = 32768
+        # A 1025-tap kernel cuts fallback latency from ~43 ms to ~10.6 ms at 48 kHz.
+        size = 16384
         omega = 2 * np.pi * np.fft.rfftfreq(size, 1 / sample_rate) / sample_rate
         z = np.exp(-1j * omega)
         response = np.ones(len(z), dtype=np.float64)

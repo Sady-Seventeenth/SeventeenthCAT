@@ -103,7 +103,7 @@ class YandexBackend:
                         p1_items = list(getattr(getattr(page1, "tracks", None), "results", None) or [])
                         items.extend(p1_items)
                     except Exception:
-                        pass
+                        logger.debug("Yandex search page 1 fetch failed", exc_info=True)
                 return items
 
             items = _fetch(query)
@@ -116,7 +116,7 @@ class YandexBackend:
         except Exception as error:
             if strict:
                 raise
-            print(f"Yandex search failed: {type(error).__name__}")
+            logger.warning("Yandex search failed: %s", type(error).__name__)
             return []
 
     def get_liked_tracks(self, limit: Optional[int] = 100, strict=False) -> List[UnifiedTrack]:
@@ -142,7 +142,7 @@ class YandexBackend:
         except Exception as error:
             if strict:
                 raise
-            print(f"Yandex likes failed: {type(error).__name__}")
+            logger.warning("Yandex likes failed: %s", type(error).__name__)
             return []
 
     @staticmethod
@@ -151,7 +151,7 @@ class YandexBackend:
             method = client.users_likes_tracks_add if liked else client.users_likes_tracks_remove
             return bool(method(track_id))
         except Exception as error:
-            print(f"Yandex like sync failed: {type(error).__name__}")
+            logger.warning("Yandex like sync failed: %s", type(error).__name__)
             return False
 
     def like_track(self, track_id: str) -> bool:
@@ -204,7 +204,7 @@ class YandexBackend:
             best = max(mp3, key=lambda info: info.bitrate_in_kbps or 0) if mp3 else infos[0]
             return best.direct_link or best.get_direct_link()
         except Exception as error:
-            print(f"Yandex stream resolution failed: {type(error).__name__}")
+            logger.warning("Yandex stream resolution failed: %s", type(error).__name__)
             return None
 
     def shutdown(self):

@@ -28,9 +28,8 @@ impl RustAudioBackend {
     }
 
     #[pyo3(signature = (path, track_id, start_ms=0))]
-    fn play_file(&self, path: &str, track_id: u64, start_ms: u64) -> PyResult<u64> {
-        self.inner
-            .play_file(path, track_id, start_ms)
+    fn play_file(&self, py: Python<'_>, path: &str, track_id: u64, start_ms: u64) -> PyResult<u64> {
+        py.detach(|| self.inner.play_file(path, track_id, start_ms))
             .map_err(PyRuntimeError::new_err)
     }
 
@@ -53,8 +52,9 @@ impl RustAudioBackend {
         self.inner.stop();
     }
 
-    fn seek(&self, pos_ms: u64) -> PyResult<u64> {
-        self.inner.seek(pos_ms).map_err(PyRuntimeError::new_err)
+    fn seek(&self, py: Python<'_>, pos_ms: u64) -> PyResult<u64> {
+        py.detach(|| self.inner.seek(pos_ms))
+            .map_err(PyRuntimeError::new_err)
     }
 
     fn set_volume(&self, volume: f32) {

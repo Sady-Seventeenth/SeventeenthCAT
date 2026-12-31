@@ -56,6 +56,10 @@ QLabel {{ border: none; }}
 #MutedLabel, #TrackArtist {{ color: {muted}; }}
 #TrackTitle {{ font-family: {accent_font}; font-size: 13px; font-weight: 700; }}
 #PlayerTimer {{ color: {muted}; font-size: 11px; }}
+#BalanceLabel {{ color: {muted}; font-size: 12px; }}
+#ReleaseNotes {{ background: {card}; border: 1px solid {border}; border-radius: 8px; padding: 8px; color: #f1f2ef; }}
+QPushButton#SecondaryButton {{ background: {card}; color: #f1f2ef; border: 1px solid {border}; border-radius: 8px; padding: 6px 12px; font-weight: 600; }}
+QPushButton#SecondaryButton:hover {{ background: rgba({rgb}, 25); border-color: rgba({rgb}, 90); }}
 #PlayerProgressTime {{ color: {muted}; font-size: 10px; padding: 0; margin: 0; }}
 #AccentLabel {{ color: {accent_fg}; font-weight: 600; }}
 #ErrorLabel {{ color: #f08a94; }}
@@ -216,8 +220,6 @@ QPushButton#ArtistSecondaryBtn:hover {{
 QPushButton#ArtistSecondaryBtn:disabled {{ color: #59645e; border-color: {border}; }}
 """
 
-
-DARK_THEME_QSS = build_theme_qss()
 
 _last_font_signature = None
 _last_qss = None

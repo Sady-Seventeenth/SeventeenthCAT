@@ -18,6 +18,8 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QFrame,
+    QScrollArea,
+    QWidget,
     QApplication,
 )
 
@@ -37,7 +39,6 @@ class SoundCloudLoginDialog(QDialog):
     """Dialog guiding user through SoundCloud browser login and waiting for the token."""
 
     token_received = pyqtSignal(str)
-    datadome_received = pyqtSignal(str)
 
     VERIFY_TIMEOUT_MS = 30_000
     WAIT_TIMEOUT_MS = 180_000
@@ -47,7 +48,8 @@ class SoundCloudLoginDialog(QDialog):
         self.setObjectName("SoundCloudLoginDialog")
         self.setWindowTitle("Вход в SoundCloud через браузер")
         self.setFixedWidth(520)
-        self.setMinimumHeight(500)
+        self.setMinimumHeight(540)
+        self.resize(520, 668)
 
         self._bridge = _AuthBridge(self)
         self._bridge.token_signal.connect(self._on_token_received)
@@ -70,60 +72,73 @@ class SoundCloudLoginDialog(QDialog):
         )
         layout.addWidget(header)
 
+        scroll_area = QScrollArea()
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll_content = QWidget()
+        body_layout = QVBoxLayout(scroll_content)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(12)
+
         # Step 1: Open soundcloud.com
         step1_box = QFrame()
-        step1_box.setObjectName("Card")
+        step1_box.setObjectName("SettingsCard")
         step1_layout = QVBoxLayout(step1_box)
         step1_layout.setContentsMargins(14, 12, 14, 12)
         step1_layout.setSpacing(8)
 
         lbl_step1 = QLabel("1. Открой SoundCloud в браузере и выполни вход:")
-        lbl_step1.setObjectName("SubheadLabel")
+        lbl_step1.setObjectName("SectionTitle")
         step1_layout.addWidget(lbl_step1)
 
         self.btn_open_sc = QPushButton("Открыть soundcloud.com в браузере")
         self.btn_open_sc.clicked.connect(self._open_soundcloud)
         step1_layout.addWidget(self.btn_open_sc)
-        layout.addWidget(step1_box)
+        body_layout.addWidget(step1_box)
 
         # Step 2: Transfer token
         step2_box = QFrame()
-        step2_box.setObjectName("Card")
+        step2_box.setObjectName("SettingsCard")
         step2_layout = QVBoxLayout(step2_box)
         step2_layout.setContentsMargins(14, 12, 14, 12)
         step2_layout.setSpacing(8)
 
         lbl_step2 = QLabel("2. Перенеси токен в плеер (выбери любой способ):")
-        lbl_step2.setObjectName("SubheadLabel")
+        lbl_step2.setObjectName("SectionTitle")
         step2_layout.addWidget(lbl_step2)
 
-        self.btn_open_helper = QPushButton("🔗 Открыть страницу входа и закладку")
+        self.btn_open_helper = QPushButton("Открыть страницу входа и закладку")
+        self.btn_open_helper.setProperty("class", "accent-btn")
         self.btn_open_helper.setToolTip(
-            "Открывает страницу с закладкой на текущий запуск плеера"
+            "Рекомендуемый способ: открывает страницу с закладкой на текущий запуск плеера"
         )
         self.btn_open_helper.clicked.connect(self._open_helper_page)
         step2_layout.addWidget(self.btn_open_helper)
 
-        self.btn_copy_bm = QPushButton("📋 Скопировать закладку в буфер")
+        alt_row = QHBoxLayout()
+        alt_row.setSpacing(8)
+        self.btn_copy_bm = QPushButton("Скопировать закладку")
         self.btn_copy_bm.setToolTip(
             "Копирует javascript-адрес закладки. Вставь его как URL новой закладки."
         )
         self.btn_copy_bm.clicked.connect(self._copy_bookmarklet)
-        step2_layout.addWidget(self.btn_copy_bm)
+        alt_row.addWidget(self.btn_copy_bm, 1)
 
-        self.btn_copy_snippet = QPushButton("💻 Скопировать команду для консоли (F12)")
+        self.btn_copy_snippet = QPushButton("Команда для консоли (F12)")
         self.btn_copy_snippet.setToolTip(
             "На странице soundcloud.com нажми F12 → Console → вставь и нажми Enter"
         )
         self.btn_copy_snippet.clicked.connect(self._copy_snippet)
-        step2_layout.addWidget(self.btn_copy_snippet)
+        alt_row.addWidget(self.btn_copy_snippet, 1)
+        step2_layout.addLayout(alt_row)
 
-        layout.addWidget(step2_box)
+        body_layout.addWidget(step2_box)
 
         # Manual fallback: works even when the browser blocks loopback/insecure
         # requests or the cookie is HttpOnly.
         manual_box = QFrame()
-        manual_box.setObjectName("Card")
+        manual_box.setObjectName("SettingsCard")
         manual_layout = QVBoxLayout(manual_box)
         manual_layout.setContentsMargins(14, 12, 14, 12)
         manual_layout.setSpacing(8)
@@ -144,20 +159,22 @@ class SoundCloudLoginDialog(QDialog):
         self.btn_manual_login.clicked.connect(self._submit_manual_token)
         manual_row.addWidget(self.btn_manual_login)
         manual_layout.addLayout(manual_row)
-        layout.addWidget(manual_box)
+        body_layout.addWidget(manual_box)
 
         # Status indicator
         self.status_box = QFrame()
-        self.status_box.setObjectName("Card")
+        self.status_box.setObjectName("SettingsCard")
         status_layout = QVBoxLayout(self.status_box)
         status_layout.setContentsMargins(14, 12, 14, 12)
         self.status_lbl = QLabel("⏳ Запуск локального слушателя…")
         self.status_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.status_lbl.setWordWrap(True)
         status_layout.addWidget(self.status_lbl)
-        layout.addWidget(self.status_box)
+        body_layout.addWidget(self.status_box)
 
-        layout.addStretch()
+        body_layout.addStretch()
+        scroll_area.setWidget(scroll_content)
+        layout.addWidget(scroll_area, 1)
 
         actions = QHBoxLayout()
         actions.addStretch()
@@ -170,13 +187,13 @@ class SoundCloudLoginDialog(QDialog):
         self._bm_timer = QTimer(self)
         self._bm_timer.setSingleShot(True)
         self._bm_timer.timeout.connect(
-            lambda: self.btn_copy_bm.setText("📋 Скопировать закладку в буфер")
+            lambda: self.btn_copy_bm.setText("Скопировать закладку")
         )
 
         self._snippet_timer = QTimer(self)
         self._snippet_timer.setSingleShot(True)
         self._snippet_timer.timeout.connect(
-            lambda: self.btn_copy_snippet.setText("💻 Скопировать команду для консоли (F12)")
+            lambda: self.btn_copy_snippet.setText("Команда для консоли (F12)")
         )
 
         self._wait_timer = QTimer(self)
@@ -238,12 +255,16 @@ class SoundCloudLoginDialog(QDialog):
         QDesktopServices.openUrl(QUrl(f"http://127.0.0.1:{port}/auth"))
 
     def _copy_bookmarklet(self):
+        if not self.server.is_running and not self._verifying:
+            self._start_server()
         bm = self.server.get_bookmarklet_code()
         QApplication.clipboard().setText(bm)
         self.btn_copy_bm.setText("✓ Закладка скопирована в буфер!")
         self._bm_timer.start(2500)
 
     def _copy_snippet(self):
+        if not self.server.is_running and not self._verifying:
+            self._start_server()
         snippet = self.server.get_console_snippet()
         QApplication.clipboard().setText(snippet)
         self.btn_copy_snippet.setText("✓ Команда скопирована в буфер!")
@@ -270,11 +291,8 @@ class SoundCloudLoginDialog(QDialog):
         self._wait_timer.stop()
         self._verify_timer.start(self.VERIFY_TIMEOUT_MS)
         self.server.stop()
-        datadome = getattr(self.server, "received_datadome", "")
         self._set_status("⏳ Токен получен. Проверяем аккаунт SoundCloud…", None)
         self._set_inputs_enabled(False)
-        if datadome:
-            self.datadome_received.emit(datadome)
         self.token_received.emit(token)
 
     def set_verification_result(self, success: bool, message: str = "", username: str = ""):
@@ -292,6 +310,11 @@ class SoundCloudLoginDialog(QDialog):
         self._set_status(f"✗ Не удалось войти: {reason}", "#ef4444")
         self._received_token = None
         self._set_inputs_enabled(True)
+        if not self.server.is_running:
+            try:
+                self.server.start()
+            except Exception:
+                logger.warning("Could not restart SoundCloudAuthServer after failed verification", exc_info=True)
         self._wait_timer.start(self.WAIT_TIMEOUT_MS)
 
     def _on_verify_timeout(self):
@@ -305,6 +328,12 @@ class SoundCloudLoginDialog(QDialog):
             "#ef4444",
         )
         self._set_inputs_enabled(True)
+        if not self.server.is_running:
+            try:
+                self.server.start()
+            except Exception:
+                logger.warning("Could not restart SoundCloudAuthServer after verify timeout", exc_info=True)
+        self._wait_timer.start(self.WAIT_TIMEOUT_MS)
 
     def _on_server_error(self, message: str):
         if self._verifying:
@@ -328,6 +357,8 @@ class SoundCloudLoginDialog(QDialog):
 
     # --- shutdown ---------------------------------------------------------
     def closeEvent(self, event):
+        self._bm_timer.stop()
+        self._snippet_timer.stop()
         self._wait_timer.stop()
         self._verify_timer.stop()
         self._close_timer.stop()
@@ -335,6 +366,8 @@ class SoundCloudLoginDialog(QDialog):
         super().closeEvent(event)
 
     def reject(self):
+        self._bm_timer.stop()
+        self._snippet_timer.stop()
         self._wait_timer.stop()
         self._verify_timer.stop()
         self._close_timer.stop()

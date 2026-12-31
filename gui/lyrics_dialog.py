@@ -63,7 +63,7 @@ class LyricsDialog(QDialog):
         self._task = None
         self._closed = False
         self._drag_pos = None
-        self.setWindowTitle("Текст песни — SeventeethCAT")
+        self.setWindowTitle("Текст песни — SeventeenthCAT")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMinimumSize(470, 440)
@@ -88,9 +88,9 @@ class LyricsDialog(QDialog):
         meta.setSpacing(3)
         self.title_lbl = ElidingLabel("Текст песни")
         self.title_lbl.setObjectName("SectionTitle")
-        self.artist_lbl = ClickableArtistLabel("SeventeethCAT")
+        self.artist_lbl = ClickableArtistLabel("SeventeenthCAT")
         self.artist_lbl.setObjectName("MutedLabel")
-        self.artist_lbl.set_artists([], "SeventeethCAT")
+        self.artist_lbl.set_artists([], "SeventeenthCAT")
         self.artist_lbl.artist_clicked.connect(self.artist_requested.emit)
         meta.addWidget(self.title_lbl)
         meta.addWidget(self.artist_lbl)
@@ -183,7 +183,7 @@ class LyricsDialog(QDialog):
         self.current_track_id = self._track_key = ""
         self.current_lyrics = None
         self.title_lbl.setText("Текст песни")
-        self.artist_lbl.set_artists([], "SeventeethCAT")
+        self.artist_lbl.set_artists([], "SeventeenthCAT")
         self.cover_widget.load_url("")
         self.btn_copy.setEnabled(False)
         self.badge_sync.hide()

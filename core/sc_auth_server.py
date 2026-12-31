@@ -10,11 +10,10 @@ without requiring manual cookie inspection or file decryption.
 
 
 
+import hmac
 import html
 
 import http.server
-
-import json
 
 import logging
 
@@ -531,11 +530,27 @@ class _AuthHTTPRequestHandler(http.server.BaseHTTPRequestHandler):
 
             token = qs.get("token", [""])[0]
 
-            datadome = qs.get("dd", [""])[0]
+
+
+            if server_obj.token_received.is_set():
+
+                self.send_response(409)
+
+                self._send_cors_headers()
+
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+
+                self.end_headers()
+
+                err_body = ERROR_HTML.replace("__ERROR_MESSAGE__", "Токен уже получен. Закрой вкладку и вернись в плеер.")
+
+                self.wfile.write(err_body.encode("utf-8"))
+
+                return
 
 
 
-            if server_obj.nonce and nonce != server_obj.nonce:
+            if server_obj.nonce and not hmac.compare_digest(nonce, server_obj.nonce):
 
                 self.send_response(403)
 
@@ -591,7 +606,7 @@ class _AuthHTTPRequestHandler(http.server.BaseHTTPRequestHandler):
 
 
 
-            server_obj._handle_token_received(token, datadome)
+            server_obj._handle_token_received(token)
 
 
 
@@ -633,8 +648,7 @@ class SoundCloudAuthServer:
 
     def __init__(self, port: int = DEFAULT_AUTH_PORT,
                  on_token: Optional[Callable[[str], None]] = None,
-                 on_error: Optional[Callable[[str], None]] = None,
-                 on_datadome: Optional[Callable[[str], None]] = None):
+                 on_error: Optional[Callable[[str], None]] = None):
 
         self.requested_port = port
 
@@ -646,15 +660,11 @@ class SoundCloudAuthServer:
 
         self.on_error = on_error
 
-        self.on_datadome = on_datadome
-
         self._token_lock = threading.Lock()
 
         self._seen_fingerprints = set()
 
         self.received_token: Optional[str] = None
-
-        self.received_datadome: str = ""
 
         self.token_received = threading.Event()
 
@@ -730,13 +740,13 @@ class SoundCloudAuthServer:
 
             httpd = self._httpd
 
+            self.nonce = secrets.token_hex(16)
+
             self._is_running = True
 
             self.token_received.clear()
 
             self.received_token = None
-
-            self.received_datadome = ""
 
             self._seen_fingerprints.clear()
 
@@ -797,21 +807,13 @@ class SoundCloudAuthServer:
 
 
 
-    def _handle_token_received(self, token: str, datadome: str = "") -> bool:
+    def _handle_token_received(self, token: str) -> bool:
 
         token = (token or "").strip()
 
         if not token:
 
             return False
-
-        datadome = urllib.parse.unquote(datadome or "").strip().strip("\"' ").strip()
-
-        if datadome.lower().startswith("datadome="):
-
-            datadome = datadome.split("=", 1)[1].strip()
-
-        datadome = datadome.split(";", 1)[0].strip()
 
         fingerprint = token_fingerprint(token)
 
@@ -831,22 +833,6 @@ class SoundCloudAuthServer:
         self.received_token = token
 
         self.token_received.set()
-
-        if datadome:
-
-            self.received_datadome = datadome
-
-            logger.info("SoundCloudAuthServer получил DataDome-cookie (длина %d)", len(datadome))
-
-            if self.on_datadome:
-
-                try:
-
-                    self.on_datadome(datadome)
-
-                except Exception:
-
-                    logger.exception("Исключение в callback on_datadome")
 
         logger.info("SoundCloudAuthServer получил токен (длина %d, sha256 %s)", len(token), fingerprint)
 

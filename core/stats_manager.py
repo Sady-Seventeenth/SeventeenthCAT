@@ -640,9 +640,15 @@ class StatsManager(QObject):
         with self._favorites_lock:
             added = 0
             with self._connection() as conn:
+                removed = {
+                    (str(r["source"] or ""), str(r["track_id"]))
+                    for r in conn.execute("SELECT source, track_id FROM favorite_removals")
+                }
                 now = int(time.time())
                 for t in tracks:
                     track_id = str(t.track_id)
+                    if ("soundcloud", track_id) in removed or ("", track_id) in removed:
+                        continue
                     conn.execute("""
                         INSERT INTO local_favorites (track_id, title, artist, duration_sec, source, cover_url, added_at, stream_url, fallback_stream_url, fallback_source)
                         VALUES (?, ?, ?, ?, 'soundcloud', ?, ?, ?, ?, ?)
@@ -800,7 +806,6 @@ class StatsManager(QObject):
                 )
             else:
                 if not conn.execute("SELECT 1 FROM playlists WHERE id=?", (playlist_id,)).fetchone():
-                    conn.close()
                     self._safe_unlink_cover(str(dest_path))
                     raise ValueError("Плейлист не найден.")
                 conn.execute(
@@ -955,18 +960,21 @@ class StatsManager(QObject):
         self.playlists_changed.emit()
         return True
 
-    def add_to_playlist(self, playlist_id: int, track: UnifiedTrack):
+    def add_to_playlist(self, playlist_id: int, track: UnifiedTrack) -> bool:
         with self._connection() as conn:
             if not conn.execute("SELECT 1 FROM playlists WHERE id=?", (playlist_id,)).fetchone():
                 raise ValueError("Плейлист не найден.")
             position = conn.execute("SELECT COALESCE(MAX(position), -1)+1 FROM playlist_tracks WHERE playlist_id=?",
                                     (playlist_id,)).fetchone()[0]
-            conn.execute("""
+            cursor = conn.execute("""
                 INSERT OR IGNORE INTO playlist_tracks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (playlist_id, track.source, track.track_id, track.title, track.artist, track.duration_sec,
                   track.cover_url, track.stream_url, position))
+            added = (cursor.rowcount or 0) > 0
             conn.commit()
-        self.playlists_changed.emit()
+        if added:
+            self.playlists_changed.emit()
+        return added
 
     def get_playlist_tracks(self, playlist_id: int) -> List[UnifiedTrack]:
         if playlist_id == FAVORITES_PLAYLIST_ID:

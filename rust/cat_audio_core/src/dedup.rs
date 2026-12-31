@@ -148,13 +148,9 @@ fn is_junk_tag_content(inner_lower: &str, is_square: bool) -> bool {
     {
         return !after_by.trim().is_empty();
     }
-    if is_square
+    is_square
         && (s == "hq"
             || (s.starts_with("320") && s.ends_with("kbps") && s[3..s.len() - 4].trim().is_empty()))
-    {
-        return true;
-    }
-    false
 }
 
 /// Strips CLEAN_PATTERNS tags like `(Official Video)`, `[HQ]`, `(prod. by X)`, etc.
@@ -314,6 +310,7 @@ pub fn extract_track_variants(title: &str) -> u32 {
     // 10: radio_edit, 11: live, 12: cover, 13: reverb
     for (i, t) in tokens.iter().enumerate() {
         let next = tokens.get(i + 1).map(|s| s.as_str()).unwrap_or("");
+        let next2 = tokens.get(i + 2).map(|s| s.as_str()).unwrap_or("");
         if matches!(t.as_str(), "slowed" | "слоуд" | "слоуед")
             || t.starts_with("замедлен")
             || (t == "slow" && next == "down")
@@ -346,7 +343,8 @@ pub fn extract_track_variants(title: &str) -> u32 {
         if matches!(t.as_str(), "karaoke" | "караоке") {
             mask |= 1 << 6;
         }
-        if (t == "bass" && next.starts_with("boost"))
+        if matches!(t.as_str(), "bassboosted" | "бассбуст")
+            || (t == "bass" && next.starts_with("boost"))
             || (t == "басс" && next.starts_with("буст"))
         {
             mask |= 1 << 7;
@@ -373,6 +371,7 @@ pub fn extract_track_variants(title: &str) -> u32 {
             mask |= 1 << 11;
         }
         if t.starts_with("кавер")
+            || (t == "lo" && next == "fi" && next2 == "cover")
             || (matches!(
                 t.as_str(),
                 "piano" | "guitar" | "acoustic" | "vocal" | "drum" | "bass" | "violin" | "russian" | "english" | "metal" | "rock" | "lofi"
@@ -432,6 +431,41 @@ pub fn extract_track_variants(title: &str) -> u32 {
     mask
 }
 
+/// Find ``marker`` inside a yo-folded, lowercased view of ``s`` and return
+/// the matching ``(start_byte, end_byte)`` span strictly on char boundaries
+/// of the original string ``s``.
+fn find_folded_marker_span(s: &str, marker: &str) -> Option<(usize, usize)> {
+    let mut folded = String::with_capacity(s.len());
+    let mut byte_map: Vec<(usize, usize)> = Vec::with_capacity(s.len());
+    for (orig_start, ch) in s.char_indices() {
+        let orig_end = orig_start + ch.len_utf8();
+        let ch_folded = match ch {
+            'ё' | 'Ё' => 'е',
+            _ => ch,
+        };
+        for lc in ch_folded.to_lowercase() {
+            let mut tmp = [0u8; 4];
+            let encoded = lc.encode_utf8(&mut tmp);
+            folded.push_str(encoded);
+            for _ in 0..encoded.len() {
+                byte_map.push((orig_start, orig_end));
+            }
+        }
+    }
+    let pos = folded.find(marker)?;
+    let end_pos = pos + marker.len();
+    if pos >= byte_map.len() || end_pos == 0 || end_pos > byte_map.len() {
+        return None;
+    }
+    let orig_start = byte_map[pos].0;
+    let orig_end = byte_map[end_pos - 1].1;
+    if s.is_char_boundary(orig_start) && s.is_char_boundary(orig_end) && orig_start <= orig_end {
+        Some((orig_start, orig_end))
+    } else {
+        None
+    }
+}
+
 /// Extract featured artists from `(feat. X)`, `[ft. X]`, or inline `feat. X`.
 pub fn extract_featured_artists(title: &str) -> (String, Vec<String>) {
     if title.is_empty() {
@@ -456,21 +490,10 @@ pub fn extract_featured_artists(title: &str) -> (String, Vec<String>) {
                 let inner: String = chars[i + 1..j].iter().collect();
                 let inner_trim = inner.trim();
                 let inner_l = fold_yo(inner_trim).to_lowercase();
-                let rest = if let Some(r) = inner_l.strip_prefix("featuring ") {
-                    Some(inner_trim[inner_trim.len() - r.len()..].to_string())
-                } else if let Some(r) = inner_l.strip_prefix("feat. ") {
-                    Some(inner_trim[inner_trim.len() - r.len()..].to_string())
-                } else if let Some(r) = inner_l.strip_prefix("feat ") {
-                    Some(inner_trim[inner_trim.len() - r.len()..].to_string())
-                } else if let Some(r) = inner_l.strip_prefix("ft. ") {
-                    Some(inner_trim[inner_trim.len() - r.len()..].to_string())
-                } else if let Some(r) = inner_l.strip_prefix("ft ") {
-                    Some(inner_trim[inner_trim.len() - r.len()..].to_string())
-                } else if let Some(r) = inner_l.strip_prefix("при уч. ") {
-                    Some(inner_trim[inner_trim.len() - r.len()..].to_string())
-                } else {
-                    None
-                };
+                let rest = ["featuring ", "feat. ", "feat ", "ft. ", "ft ", "при уч. "]
+                    .iter()
+                    .find_map(|prefix| inner_l.strip_prefix(prefix))
+                    .map(|r| r.to_string());
                 if let Some(feat_str) = rest {
                     for part in split_artists(&feat_str) {
                         let c = clean_string(&part);
@@ -488,11 +511,10 @@ pub fn extract_featured_artists(title: &str) -> (String, Vec<String>) {
         i += 1;
     }
 
-    // Inline trailing feat. / ft. / featuring
-    let buf_l = fold_yo(&buf).to_lowercase();
+    // Inline trailing feat. / ft. / featuring using original char boundaries.
     for marker in [" featuring ", " feat. ", " feat ", " ft. ", " ft ", " при уч. "] {
-        if let Some(pos) = buf_l.find(marker) {
-            let after = &buf[pos + marker.len()..];
+        if let Some((orig_start, orig_end)) = find_folded_marker_span(&buf, marker) {
+            let after = &buf[orig_end..];
             if !after.contains('(') && !after.contains('[') {
                 for part in split_artists(after) {
                     let c = clean_string(&part);
@@ -500,7 +522,7 @@ pub fn extract_featured_artists(title: &str) -> (String, Vec<String>) {
                         extracted.push(c);
                     }
                 }
-                buf.truncate(pos);
+                buf.truncate(orig_start);
                 break;
             }
         }
@@ -516,8 +538,19 @@ fn split_artists(artist: &str) -> Vec<String> {
     for token in artist.split([',', '&']) {
         let words: Vec<&str> = token.split_whitespace().collect();
         cur.clear();
-        for w in words {
+        let mut wi = 0;
+        while wi < words.len() {
+            let w = words[wi];
             let wl = w.to_lowercase();
+            let next_wl = words.get(wi + 1).map(|s| s.to_lowercase()).unwrap_or_default();
+            if wl == "при" && matches!(next_wl.as_str(), "уч." | "уч") {
+                if !cur.trim().is_empty() {
+                    parts.push(cur.trim().to_string());
+                    cur.clear();
+                }
+                wi += 2;
+                continue;
+            }
             if matches!(wl.as_str(), "feat." | "feat" | "ft." | "ft" | "featuring" | "vs." | "vs" | "x") {
                 if !cur.trim().is_empty() {
                     parts.push(cur.trim().to_string());
@@ -529,6 +562,7 @@ fn split_artists(artist: &str) -> Vec<String> {
                 }
                 cur.push_str(w);
             }
+            wi += 1;
         }
         if !cur.trim().is_empty() {
             parts.push(cur.trim().to_string());
@@ -537,13 +571,62 @@ fn split_artists(artist: &str) -> Vec<String> {
     parts
 }
 
+fn is_variant_block_text(text: &str) -> bool {
+    tokenize(text).iter().any(|tok| {
+        is_variant_word(tok)
+            || matches!(
+                tok.as_str(),
+                "sped" | "speed" | "slow" | "down" | "bass" | "boosted" | "bassboosted"
+                    | "radio" | "edit" | "clean" | "version" | "cover" | "live"
+                    | "remaster" | "remastered" | "reverb" | "реверб"
+            )
+    })
+}
+
+fn strip_variant_blocks(title: &str) -> String {
+    let chars: Vec<char> = title.chars().collect();
+    let mut out = String::with_capacity(title.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if matches!(chars[i], '(' | '[' | '{') {
+            let close = match chars[i] {
+                '(' => ')',
+                '[' => ']',
+                _ => '}',
+            };
+            let mut j = i + 1;
+            while j < chars.len() && chars[j] != close {
+                j += 1;
+            }
+            if j < chars.len() {
+                let inner: String = chars[i + 1..j].iter().collect();
+                if is_variant_block_text(&inner) {
+                    out.push(' ');
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    if let Some((head, tail)) = out.rsplit_once(['-', '–', '—'])
+        && !head.trim().is_empty()
+        && is_variant_block_text(tail)
+    {
+        return head.trim().to_string();
+    }
+    out
+}
+
 fn normalize_core_title(title: &str) -> String {
     let (no_feat, _) = extract_featured_artists(title);
-    let norm = normalize_song_title(&no_feat);
+    let stripped = strip_variant_blocks(&no_feat);
+    let norm = normalize_song_title(&stripped);
     let filtered: Vec<&str> = norm
         .split_whitespace()
         .filter(|tok| !is_variant_word(tok))
-        .filter(|tok| !matches!(*tok, "sped" | "speed" | "slow" | "down" | "bass" | "boosted" | "radio" | "edit" | "clean" | "version" | "cover" | "live" | "remaster" | "remastered"))
+        .filter(|tok| !matches!(*tok, "sped" | "speed" | "slow" | "down" | "bass" | "boosted" | "bassboosted" | "radio" | "edit" | "clean" | "version" | "cover" | "live" | "remaster" | "remastered" | "reverb" | "реверб"))
         .collect();
     if filtered.is_empty() {
         norm
@@ -957,5 +1040,27 @@ mod tests {
             215,
         )];
         assert_eq!(match_tracks_batch(&queries, &targets, true), vec![Some(0)]);
+    }
+
+    #[test]
+    fn extract_featured_artists_unicode_length_changing_case_no_panic() {
+        let (clean1, feats1) = extract_featured_artists("İstanbül (feat. İrem)");
+        assert!(!clean1.is_empty());
+        assert!(!feats1.is_empty());
+
+        let (clean2, feats2) = extract_featured_artists("ẞong feat. İrem");
+        assert_eq!(clean2, "ẞong");
+        assert_eq!(feats2.len(), 1);
+    }
+
+    #[test]
+    fn dedup_parity_variants_core_title_and_pri_uch() {
+        assert_eq!(normalize_core_title("Song (Slowed by DJ X)"), "song");
+        assert_eq!(normalize_core_title("Song - slowed + reverb"), "song");
+        assert_ne!(extract_track_variants("Track (Lo-Fi Cover)"), 0);
+        assert_ne!(extract_track_variants("Track (bassboosted)"), 0);
+        assert_ne!(extract_track_variants("Track (радио-версия)"), 0);
+        assert_ne!(extract_track_variants("Track (mash-up)"), 0);
+        assert_eq!(split_artists("Артист1 при уч. Артист2"), vec!["Артист1", "Артист2"]);
     }
 }

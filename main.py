@@ -10,10 +10,7 @@ from typing import Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from PyQt6.QtCore import Qt, QPropertyAnimation, QEasingCurve, QObject, QEvent, QTimer, QPoint, QRectF
-from PyQt6.QtGui import (
-    QIcon, QKeySequence, QShortcut, QPainter, QPainterPath, QColor, QPen, QPixmap,
-    QFontDatabase, QCursor, QPalette
-)
+from PyQt6.QtGui import QKeySequence, QShortcut, QPainter, QPainterPath, QColor, QPen, QPixmap, QFontDatabase, QCursor, QPalette
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QStackedWidget, QFrame,
     QSystemTrayIcon, QToolTip, QSizeGrip, QLineEdit, QTextEdit, QPlainTextEdit,
@@ -25,7 +22,7 @@ from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from core.app_logging import setup_logging
 from core.artist_backend import ArtistAlbum, ArtistBackend, parse_track_artists
 from core.config import CONFIG_DIR, load_config, update_config
-from core.deduplicator import UnifiedTrack, deduplicate_and_merge
+from core.deduplicator import UnifiedTrack
 from core.memory_optimizer import set_windows_autostart, trim_process_memory
 from core.remote_server import DEFAULT_REMOTE_PORT, RemoteControlServer
 from core.updater import check_for_update
@@ -461,7 +458,7 @@ class MainWindow(QMainWindow):
         self.setPalette(window_palette)
         self.resize(1080, 720)
         self.setMinimumSize(880, 560)
-        self.setWindowTitle("SeventeethCAT")
+        self.setWindowTitle("SeventeenthCAT")
         self.setMouseTracking(True)
 
         self.app_icon = get_app_icon()
@@ -920,8 +917,12 @@ class MainWindow(QMainWindow):
             return
         self._interactive_resize = resizing
         if hasattr(self, "wave_view"):
-            self.wave_view.cat_mascot.set_render_suspended(resizing)
-            self.wave_view.hero_banner.visualizer.set_render_suspended(resizing)
+            if hasattr(self.wave_view, "set_external_render_suspended"):
+                self.wave_view.set_external_render_suspended("resize", resizing)
+            else:
+                self.wave_view.cat_mascot.set_render_suspended(resizing)
+                self.wave_view.hero_banner.visualizer.set_render_suspended(resizing)
+                self.wave_view.hero_banner.set_render_suspended(resizing)
         if not resizing:
             # Resize cursors belong only to the native hit-test/edge widgets;
             # never leave one set on the whole QMainWindow.
@@ -1470,6 +1471,7 @@ class MainWindow(QMainWindow):
                 "id": p.get("id"),
                 "title": str(p.get("title") or p.get("name") or "Плейлист"),
                 "track_count": int(p.get("track_count", 0) or 0),
+                "cover_url": str((p.get("track_cover_urls") or [""])[0] or ""),
             }
             for p in self.stats.get_library_playlists()
         ]
@@ -1495,6 +1497,11 @@ class MainWindow(QMainWindow):
         if dur_ms <= 0 and track is not None:
             dur_ms = int(getattr(track, "duration_sec", 0) or 0) * 1000
         colors = getattr(self, "_theme_colors", None) or get_system_theme_colors()
+        full_queue = player.queue or []
+        total_q = len(full_queue)
+        cur_idx = int(player.current_index)
+        win_start = max(0, min(cur_idx - 20, total_q - 80)) if total_q > 80 else 0
+        win_end = min(total_q, win_start + 80)
         queue_payload = [
             {
                 "id": str(getattr(t, "track_id", "") or ""),
@@ -1503,12 +1510,16 @@ class MainWindow(QMainWindow):
                 "artists": parse_track_artists(t),
                 "source": str(getattr(t, "source", "yandex") or "yandex"),
                 "cover_url": str(getattr(t, "cover_url", "") or ""),
+                "ym_artist_id": str((getattr(t, "extra", None) or {}).get("ym_artist_id", "") or ""),
+                "sc_user_id": str((getattr(t, "extra", None) or {}).get("sc_user_id", "") or ""),
             }
-            for t in (player.queue or [])[:80]
+            for t in full_queue[win_start:win_end]
         ]
         state = {
             "accent_1": colors.get("accent_1", "#550000"),
             "accent_fg": colors.get("accent_fg", "#e04c4c"),
+            "queue_offset": win_start,
+            "queue_total": total_q,
             "title": str(getattr(track, "title", "") or "") if track else "",
             "artist": str(getattr(track, "artist", "") or "") if track else "",
             "artists": parse_track_artists(track) if track else [],
@@ -2082,9 +2093,6 @@ class MainWindow(QMainWindow):
             self._nav_index = len(self._nav_history) - 1
         self._show_navigation_entry(entry)
 
-    def _on_artist_selected(self, artist_name: str):
-        self.open_artist_page(artist_name)
-
     def closeEvent(self, event):
         # Close button / Alt+F4 fully exits the application
         self.force_exit()
@@ -2195,7 +2203,7 @@ def main():
     log_path = setup_logging()
     logger.info("Запуск SeventeenthCAT; лог: %s", log_path)
     app = QApplication(sys.argv)
-    app.setApplicationName("SeventeethCAT")
+    app.setApplicationName("SeventeenthCAT")
 
     # Fast Single Instance check: exit immediately without loading fonts, backends or UI
     if check_already_running():

@@ -16,10 +16,7 @@ from PyQt6.QtCore import QObject, Qt, QUrl, QTimer, pyqtSignal
 from PyQt6.QtMultimedia import QAudioBufferOutput, QAudioOutput, QMediaPlayer
 
 from .config import CONFIG_DIR, load_config, update_config
-from .deduplicator import (
-    UnifiedTrack, deduplicate_and_merge, is_track_censored,
-    is_duplicate_track, normalize_song_title, GENERIC_SHORT_TITLES
-)
+from .deduplicator import UnifiedTrack, deduplicate_and_merge, is_track_censored, normalize_song_title
 from .spectrum import SpectrumAnalyzer
 from .equalizer import EqualizerOutput, normalize_equalizer
 from .fallback_backend import find_soundcloud_full_version, pick_full_version
@@ -730,6 +727,9 @@ class AudioPlayer(QObject):
             logger.warning("Rust audio engine error: %s", err)
             is_device_err = isinstance(err, str) and err.startswith("device:")
             clean_err = err[len("device:"):] if is_device_err else err
+            prev_pos_ms = self._rust_position_ms
+            prev_path = self._rust_current_path
+            prev_track = self.current_track
             self._reset_rust_playback()
             self._apply_playing_state(False)
             if is_device_err:
@@ -738,6 +738,17 @@ class AudioPlayer(QObject):
                     try:
                         self._rust_engine = cat_audio_core.RustAudioBackend()
                         logger.info("Rust audio backend recreated after device error (%d Hz)", self._rust_engine.sample_rate)
+                        now = time.monotonic()
+                        if (
+                            prev_path
+                            and prev_track is self.current_track
+                            and Path(prev_path).is_file()
+                            and now - getattr(self, "_last_device_recovery_at", 0.0) >= 3.0
+                        ):
+                            self._last_device_recovery_at = now
+                            if self._start_rust_file(prev_path, start_ms=prev_pos_ms):
+                                logger.info("Recovered playback after device error at %d ms", prev_pos_ms)
+                                return
                     except Exception:
                         logger.warning("Rust audio backend recreation failed, falling back to QMediaPlayer", exc_info=True)
                         self._rust_engine = None
@@ -1048,12 +1059,19 @@ class AudioPlayer(QObject):
                         return None
                     m3u8_text = r.text
                     if "#EXT-X-STREAM-INF:" in m3u8_text:
+                        best_bw = -1
+                        pending_bw = 0
                         variant_url = None
-                        for line in m3u8_text.splitlines():
-                            line = line.strip()
-                            if line and not line.startswith('#'):
-                                variant_url = urllib.parse.urljoin(url, line)
-                                break
+                        for raw_line in m3u8_text.splitlines():
+                            line = raw_line.strip()
+                            if line.startswith("#EXT-X-STREAM-INF:"):
+                                bw_match = re.search(r"BANDWIDTH=(\d+)", line)
+                                pending_bw = int(bw_match.group(1)) if bw_match else 0
+                            elif line and not line.startswith("#"):
+                                if pending_bw > best_bw or variant_url is None:
+                                    best_bw = pending_bw
+                                    variant_url = urllib.parse.urljoin(url, line)
+                                pending_bw = 0
                         if variant_url:
                             r_var = session.get(variant_url, timeout=(5, 10))
                             if r_var.status_code == 200:
@@ -1070,8 +1088,10 @@ class AudioPlayer(QObject):
                                 logger.warning("Зашифрованный HLS-поток (#EXT-X-KEY) не поддерживается: %s", url)
                                 return None
                         elif line.startswith('#EXT-X-MAP:URI='):
-                            init_url = line.split('"')[1]
-                            segments.append(urllib.parse.urljoin(url, init_url))
+                            m_uri = re.search(r'URI="([^"]+)"|URI=([^,\s]+)', line)
+                            if m_uri:
+                                init_url = m_uri.group(1) or m_uri.group(2)
+                                segments.append(urllib.parse.urljoin(url, init_url))
                         elif line and not line.startswith('#'):
                             segments.append(urllib.parse.urljoin(url, line))
                     if not segments:
@@ -1184,26 +1204,28 @@ class AudioPlayer(QObject):
         if not fallback_only:
             cache_file = self._cache_file(track)
             if cache_file and cache_file.is_file():
-                meta_file = cache_file.with_name(f"{cache_file.name}.meta")
-                if meta_file.is_file():
-                    try:
-                        with meta_file.open("r", encoding="utf-8") as mf:
-                            meta = json.load(mf)
-                        from .deduplicator import clean_string, fuzzy_ratio
-                        meta_artist = clean_string(meta.get("artist", ""))
-                        track_artist = clean_string(track.artist or "")
-                        if meta_artist and track_artist and fuzzy_ratio(meta_artist, track_artist) < 60:
-                            bad_cache = cache_file
-                            cache_file = None
-                            bad_cache.unlink(missing_ok=True)
-                            meta_file.unlink(missing_ok=True)
-                            for extra_m in bad_cache.parent.glob(f"{bad_cache.stem}*meta*"):
-                                try:
-                                    extra_m.unlink(missing_ok=True)
-                                except Exception:
-                                    logger.debug("Не удалось удалить .meta %s", extra_m, exc_info=True)
-                    except Exception:
-                        logger.debug("Не удалось проверить метаданные кеша %s", cache_file, exc_info=True)
+                with self._get_download_lock(cache_file.stem):
+                    if cache_file.is_file():
+                        meta_file = cache_file.with_name(f"{cache_file.name}.meta")
+                        if meta_file.is_file():
+                            try:
+                                with meta_file.open("r", encoding="utf-8") as mf:
+                                    meta = json.load(mf)
+                                from .deduplicator import clean_string, fuzzy_ratio
+                                meta_artist = clean_string(meta.get("artist", ""))
+                                track_artist = clean_string(track.artist or "")
+                                if meta_artist and track_artist and fuzzy_ratio(meta_artist, track_artist) < 60:
+                                    bad_cache = cache_file
+                                    cache_file = None
+                                    bad_cache.unlink(missing_ok=True)
+                                    meta_file.unlink(missing_ok=True)
+                                    for extra_m in bad_cache.parent.glob(f"{bad_cache.stem}*meta*"):
+                                        try:
+                                            extra_m.unlink(missing_ok=True)
+                                        except Exception:
+                                            logger.debug("Не удалось удалить .meta %s", extra_m, exc_info=True)
+                            except Exception:
+                                logger.debug("Не удалось проверить метаданные кеша %s", cache_file, exc_info=True)
             if cache_file and self._is_valid_audio_cache(cache_file):
                 return QUrl.fromLocalFile(str(cache_file)).toString()
             # Preserve safe pre-existing legacy caches without allowing path traversal.
@@ -1633,6 +1655,7 @@ class AudioPlayer(QObject):
             self._rust_position_ms = actual
             self.position_changed.emit(actual)
             self._last_progress_at = time.monotonic()
+            self._sync_rust_next_track()
             return
         duration = self.player.duration()
         if self.is_loading or duration <= 0:
@@ -1721,6 +1744,10 @@ class AudioPlayer(QObject):
                 except Exception:
                     logger.debug("Не удалось записать недавний трек", exc_info=True)
             self._stats_executor.submit(record)
+
+    @property
+    def wants_play(self) -> bool:
+        return bool(self._want_play)
 
     def _apply_playing_state(self, playing: bool):
         if self.is_playing == playing:

@@ -1,6 +1,5 @@
 import functools
 import math
-from pathlib import Path
 from PyQt6.QtCore import Qt, QPointF, QRectF
 from PyQt6.QtGui import QIcon, QPixmap, QPainter, QPainterPath, QColor, QPen, QBrush
 
@@ -817,7 +816,7 @@ def render_fullscreen_icon(color="#94A3B8", size=18) -> QIcon:
     painter.end()
     return QIcon(pix)
 
-def render_lyrics_booklet_icon(active=False, color="#94A3B8", active_color="#EF4444", size=18) -> QIcon:
+def render_lyrics_booklet_icon(active=False, color="#94A3B8", active_color="#EF4444", size=18, bg_color="#13151B") -> QIcon:
     """Lyrics booklet icon matching Image 2 (two overlapping cards with text lines)."""
     pix = QPixmap(size, size)
     pix.fill(Qt.GlobalColor.transparent)
@@ -832,7 +831,7 @@ def render_lyrics_booklet_icon(active=False, color="#94A3B8", active_color="#EF4
     painter.drawRoundedRect(QRectF(size * 0.12, size * 0.18, size * 0.44, size * 0.60), 1.5, 1.5)
 
     # Front card (shifted to right)
-    painter.setBrush(QColor("#13151B"))
+    painter.setBrush(QColor(bg_color))
     painter.drawRoundedRect(QRectF(size * 0.34, size * 0.26, size * 0.54, size * 0.64), 1.5, 1.5)
 
     # Inside text lines for lyrics

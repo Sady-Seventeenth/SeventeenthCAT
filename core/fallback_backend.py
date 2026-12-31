@@ -55,12 +55,10 @@ class FallbackBackend:
     def __init__(self, proxy: str = ""):
         self.proxy = proxy.strip()
         self.soundcloud_token = load_config().get("soundcloud_token", "").strip()
-        self.soundcloud_datadome = load_config().get("soundcloud_datadome", "").strip()
         self.sc_username = ""
         self.sc_user_id: Optional[int] = None
         self._closed = False
         self._token_rejected = False
-        self.blocked_by_datadome = False
         self.last_error = ""
         self.last_status: Optional[int] = None
         self.sc_client_id: Optional[str] = None
@@ -90,22 +88,11 @@ class FallbackBackend:
                         token_fingerprint(token))
         self.soundcloud_token = token
         self._token_rejected = False
-        self.blocked_by_datadome = False
         self.last_error = ""
         self.last_status = None
         if not self.soundcloud_token:
             self.sc_username = ""
             self.sc_user_id = None
-
-    def set_datadome(self, value: str) -> None:
-        """Remember the DataDome session cookie captured in the browser."""
-        value = (value or "").strip()
-        if value.lower().startswith("datadome="):
-            value = value.split("=", 1)[1]
-        value = value.split(";", 1)[0].strip()
-        if value != self.soundcloud_datadome:
-            self.soundcloud_datadome = value
-            logger.info("SoundCloud: DataDome-cookie обновлён (длина %d)", len(value))
 
     @property
     def is_authorized(self) -> bool:
@@ -114,17 +101,12 @@ class FallbackBackend:
     def account_login(self) -> str:
         return self.sc_username if self.is_authorized else ""
 
-    def _get_headers(self, include_datadome: bool = True) -> dict:
+    def _get_headers(self) -> dict:
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         }
         if self.soundcloud_token:
             headers["Authorization"] = f"OAuth {self.soundcloud_token}"
-        if include_datadome and self.soundcloud_datadome:
-            # The browser session owns this cookie; DataDome checks it on every
-            # write.  ``X-Datadome-Clientid`` mirrors what the site's JS sends.
-            headers["Cookie"] = f"datadome={self.soundcloud_datadome}"
-            headers["X-Datadome-Clientid"] = self.soundcloud_datadome
         return headers
 
     @staticmethod
@@ -143,7 +125,7 @@ class FallbackBackend:
             target_url = url if params is not None else (
                 f"{url}{'&' if '?' in url else '?'}client_id={cid}" if "client_id=" not in url else url
             )
-            headers = self._get_headers(include_datadome=False) if self.is_authorized else self._get_public_headers()
+            headers = self._get_headers() if self.is_authorized else self._get_public_headers()
             r = requests.get(
                 target_url, params=params, headers=headers,
                 proxies=self._get_proxies_dict(), timeout=timeout,
@@ -391,23 +373,6 @@ class FallbackBackend:
         match = re.search(r"users:(\d+)$", sub)
         return int(match.group(1)) if match else None
 
-    def _token_client_id(self) -> str:
-        value = self._token_claims(self.soundcloud_token).get("client_id")
-        return value.strip() if isinstance(value, str) else ""
-
-    def _resolve_user_id(self) -> Optional[int]:
-        if self.sc_user_id:
-            return int(self.sc_user_id)
-        user_id = self._token_user_id()
-        if user_id:
-            self.sc_user_id = user_id
-            logger.info("SoundCloud: id аккаунта %s взят из токена", user_id)
-            return user_id
-        profile = self.get_user_profile()
-        if profile and profile.get("id"):
-            return int(profile["id"])
-        return None
-
     def _mark_token_rejected(self) -> None:
         if not self._token_rejected:
             logger.warning("SoundCloud отклонил токен; требуется повторный вход")
@@ -421,14 +386,7 @@ class FallbackBackend:
             return {"http": self.proxy, "https": self.proxy}
         return None
 
-    def _init_cached_client_id(self):
-        try:
-            saved_cid = (load_config().get("soundcloud_client_id") or "").strip()
-            if saved_cid and len(saved_cid) == 32:
-                self.sc_client_id = saved_cid
-                return
-        except Exception:
-            pass
+    def _load_ytdlp_client_id(self) -> Optional[str]:
         try:
             import yt_dlp
             ydl_opts = {'quiet': True, 'cachedir': str(CONFIG_DIR / 'ytdlp')}
@@ -437,9 +395,22 @@ class FallbackBackend:
             ydl = yt_dlp.YoutubeDL(ydl_opts)
             cached = ydl.cache.load('soundcloud', 'client_id')
             if cached and isinstance(cached, str) and len(cached) == 32:
-                self.sc_client_id = cached
+                return cached
         except Exception:
-            pass
+            logger.debug("SoundCloud: не удалось загрузить client_id из yt_dlp", exc_info=True)
+        return None
+
+    def _init_cached_client_id(self):
+        try:
+            saved_cid = (load_config().get("soundcloud_client_id") or "").strip()
+            if saved_cid and len(saved_cid) == 32:
+                self.sc_client_id = saved_cid
+                return
+        except Exception:
+            logger.debug("SoundCloud: не удалось загрузить сохранённый client_id", exc_info=True)
+        cached = self._load_ytdlp_client_id()
+        if cached:
+            self.sc_client_id = cached
 
     def _save_client_id(self, client_id: str) -> None:
         self.sc_client_id = client_id
@@ -493,18 +464,10 @@ class FallbackBackend:
                 return self.sc_client_id
 
             # 1. yt-dlp cache is a good candidate, but it can be stale.
-            try:
-                import yt_dlp
-                ydl_opts = {'quiet': True, 'cachedir': str(CONFIG_DIR / 'ytdlp')}
-                if self.proxy:
-                    ydl_opts['proxy'] = self.proxy
-                ydl = yt_dlp.YoutubeDL(ydl_opts)
-                cached = ydl.cache.load('soundcloud', 'client_id')
-                if cached and cached != self.sc_client_id and cached != failed_cid and self._validate_client_id(cached):
-                    self._save_client_id(cached)
-                    return cached
-            except Exception:
-                logger.debug("SoundCloud: yt-dlp client_id cache read failed", exc_info=True)
+            cached = self._load_ytdlp_client_id()
+            if cached and cached != self.sc_client_id and cached != failed_cid and self._validate_client_id(cached):
+                self._save_client_id(cached)
+                return cached
 
             # 2. Scrape soundcloud.com. The page is often behind a challenge or
             # times out, so this stays best-effort and every hit is validated.
@@ -623,7 +586,7 @@ class FallbackBackend:
                         tracks.append(t)
                 return tracks
         except Exception:
-            pass
+            logger.debug("SoundCloud: get_related_tracks failed", exc_info=True)
         return []
 
     def find_alternative_reupload(self, artist: str, title: str, original_duration: int = 0, exclude_track_id: str = "") -> Optional[UnifiedTrack]:
@@ -634,7 +597,6 @@ class FallbackBackend:
         from .deduplicator import normalize_song_title, clean_string, fuzzy_ratio, parse_sc_title
         import urllib.parse
         
-        cid = self._get_active_client_id()
         if artist:
             queries = [
                 f"{artist} {title}".strip(),
@@ -721,7 +683,7 @@ class FallbackBackend:
                         if score >= 65.0:
                             candidates.append((score, parsed))
             except Exception:
-                pass
+                logger.debug("SoundCloud: find_alternative_reupload API query failed", exc_info=True)
                 
             if candidates:
                 break
@@ -834,7 +796,7 @@ class FallbackBackend:
                             tracks.append(t)
                     return tracks
             except Exception:
-                pass
+                logger.debug("SoundCloud: search_tracks query failed", exc_info=True)
             return []
 
         results = _run_query(query)
@@ -925,7 +887,7 @@ class FallbackBackend:
                     info = ydl.extract_info(track.stream_url, download=False)
                     return info.get('url') if info else None
             except Exception as error:
-                print(f"SoundCloud page resolution failed: {type(error).__name__}")
+                logger.warning("SoundCloud page resolution failed: %s", type(error).__name__)
                 return None
 
         try:
@@ -941,7 +903,7 @@ class FallbackBackend:
                         if r2 is not None and r2.status_code == 200:
                             return r2.json().get("url")
         except Exception as e:
-            print(f"SoundCloud stream resolution failed: {type(e).__name__}")
+            logger.warning("SoundCloud stream resolution failed: %s", type(e).__name__)
         return None
 
 

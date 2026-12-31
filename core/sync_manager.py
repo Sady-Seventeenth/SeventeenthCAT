@@ -5,7 +5,6 @@ and coordinates local and cloud-based library synchronization.
 """
 
 import logging
-import re
 import time
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Tuple

@@ -161,14 +161,6 @@ class YandexLoginDialog(QDialog):
         font.setBold(True)
         font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 4.0)
         self.code_text.setFont(font)
-        self.code_text.setStyleSheet("""
-            #AuthCodeLabel {
-                font-family: 'Consolas', 'Segoe UI', monospace;
-                font-size: 23px;
-                font-weight: 700;
-                color: #f1f2ef;
-            }
-        """)
         code_row.addWidget(self.code_text, 1)
         self.btn_copy = QPushButton("Скопировать")
         self.btn_copy.setEnabled(False)

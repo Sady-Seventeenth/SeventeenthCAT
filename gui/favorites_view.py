@@ -2,11 +2,8 @@
 
 import time
 
-from PyQt6.QtCore import Qt, QSize, QPoint, QTimer, pyqtSignal
-from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QTabWidget, QListWidgetItem, QFrame, QStackedWidget, QFileDialog, QMessageBox,
-)
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTabWidget, QFrame, QStackedWidget, QFileDialog, QMessageBox
 
 from core.stats_manager import StatsManager, FAVORITES_PLAYLIST_ID
 from core.tasks import TaskRunner
@@ -14,12 +11,11 @@ from .components import PageHeader, EmptyState, ResponsiveListWidget, icon_butto
 from .icons import render_settings_icon
 from .playlist_settings import PlaylistSettingsPage
 from .search_view import (
-    populate_tracks, track_signature, insert_track_row, remove_track_row, _play_selected)
+    populate_tracks, track_signature, insert_track_row, remove_track_row)
 
 
 class FavoritesView(QWidget):
     track_selected = pyqtSignal(list, int)
-    tracks_changed = pyqtSignal()
     auth_requested = pyqtSignal()
     message_requested = pyqtSignal(str)
     artist_requested = pyqtSignal(str, dict)
@@ -43,7 +39,6 @@ class FavoritesView(QWidget):
         self._sc_task = None
         self._sc_task_token = None
         self._sc_generation = 0
-        self._sync_task = None
         self._sync_dialog = None
         self._generation = 0
         self._closed = False
@@ -124,6 +119,7 @@ class FavoritesView(QWidget):
         self.track_list = self.ym_list
 
         self.empty_state = EmptyState("Здесь будут твои любимые", "Нажми сердечко у любого трека. Лайки сохраняются и после перезапуска.")
+        self.empty_state.hide()
         tracks_page_layout.addWidget(self.empty_state)
         self.content_stack.addWidget(self.tracks_page)
 
@@ -253,7 +249,6 @@ class FavoritesView(QWidget):
         self._order = order
         self._signatures = signatures
         self._update_local_status()
-        self.tracks_changed.emit()
 
     def _update_local_status(self):
         total = len(self.tracks)
@@ -265,7 +260,7 @@ class FavoritesView(QWidget):
             self.tabs.setCurrentIndex(1)
         elif not self.sc_tracks and self.ym_tracks and self.tabs.currentIndex() == 1:
             self.tabs.setCurrentIndex(0)
-        if self._task is None and self._sync_task is None:
+        if self._task is None:
             reserves = sum(bool(getattr(t, "fallback_stream_url", None)) for t in self.ym_tracks)
             status_text = f"{total} любимых треков (Яндекс: {len(self.ym_tracks)}, SoundCloud: {len(self.sc_tracks)})"
             if reserves:
@@ -389,7 +384,7 @@ class FavoritesView(QWidget):
         )
 
     def _on_sc_cloud_loaded(self, generation, token, tracks):
-        if self._closed or generation != self._sc_generation:
+        if self._closed or generation != self._sc_generation or token != getattr(self.fb_backend, "soundcloud_token", None):
             return
         self._sc_task = None
         self._sc_task_token = None
@@ -399,20 +394,22 @@ class FavoritesView(QWidget):
         self.btn_refresh.setEnabled(self._task is None and self._sc_task is None)
         self._local_dirty = True
         self._render_local()
-        total = self.stats.get_favorite_count()
-        self.status_lbl.setText(
-            f"{total} любимых треков · лайки SoundCloud импортированы.")
+        if self._task is None:
+            total = self.stats.get_favorite_count()
+            self.status_lbl.setText(
+                f"{total} любимых треков · лайки SoundCloud импортированы.")
 
     def _on_sc_sync_error(self, generation, token, error):
-        if self._closed or generation != self._sc_generation:
+        if self._closed or generation != self._sc_generation or token != getattr(self.fb_backend, "soundcloud_token", None):
             return
         self._sc_task = None
         self._sc_task_token = None
         self.btn_refresh.setEnabled(self._task is None and self._sc_task is None)
-        message = str(error) if error else "SoundCloud не ответил."
-        if "токен" in message.lower() or "авториз" in message.lower():
-            message += " Войдите в SoundCloud заново в настройках."
-        self.status_lbl.setText(f"Импорт лайков SoundCloud не удался: {message}")
+        if self._task is None:
+            message = str(error) if error else "SoundCloud не ответил."
+            if "токен" in message.lower() or "авториз" in message.lower():
+                message += " Войдите в SoundCloud заново в настройках."
+            self.status_lbl.setText(f"Импорт лайков SoundCloud не удался: {message}")
 
     def _on_cloud_loaded(self, generation, token, tracks):
         if self._closed or generation != self._generation or token != self.ym_backend.token:
@@ -494,6 +491,7 @@ class FavoritesView(QWidget):
     def shutdown(self):
         self._closed = True
         self._generation += 1
+        self._sc_generation += 1
         self._refresh_timer.stop()
         if self._sync_dialog is not None:
             self._sync_dialog.reject()
@@ -502,10 +500,7 @@ class FavoritesView(QWidget):
             self.runner.cancel(self._task)
         if self._sc_task is not None:
             self.runner.cancel(self._sc_task)
-        if self._sync_task is not None:
-            self.runner.cancel(self._sync_task)
         self._task = None
         self._task_token = None
         self._sc_task = None
         self._sc_task_token = None
-        self._sync_task = None

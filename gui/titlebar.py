@@ -2,10 +2,7 @@
 
 from PyQt6.QtCore import Qt, QPoint, QPointF, QRectF, QSize, QEvent, QTimer, pyqtSignal
 from PyQt6.QtGui import QPainter, QPainterPath, QColor, QPen, QIcon
-from PyQt6.QtWidgets import (
-    QFrame, QHBoxLayout, QVBoxLayout, QLabel, QPushButton, QLineEdit,
-    QWidget, QMenu, QListWidget, QListWidgetItem, QApplication, QStyleOption, QStyle, QSizePolicy,
-)
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QLabel, QPushButton, QLineEdit, QWidget, QMenu, QListWidgetItem, QApplication, QStyleOption, QStyle, QSizePolicy
 
 from core.config import load_config
 from core.stats_manager import StatsManager
@@ -138,10 +135,12 @@ class SearchOverlayPopup(QFrame):
         self.tracks = results.popup_tracks
         populate_tracks(self.recent_list, self.tracks, self._play_track,
                         self.ym_backend, self.audio_player, compact=True, show_favorite=False, show_more=False,
-                        artist_callback=self._open_artist)
+                        artist_callback=self._open_artist, show_source=True)
         # Mouse clicks must leave typing/arrow navigation in the search field.
         for index in range(self.recent_list.count()):
             widget = self.recent_list.itemWidget(self.recent_list.item(index))
+            if widget is None:
+                continue
             for button in widget.findChildren(QPushButton):
                 button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         row = next((i for i, t in enumerate(self.tracks) if selected == (t.source, t.track_id)), -1)
@@ -343,7 +342,7 @@ class CustomTitleBar(QFrame):
         self._health_menu = None
         self._health_actions = {}
         self._immersive_mode = False
-        self._content_start = 166
+        self._content_start = 184
         self._colors = get_system_theme_colors()
         self._config = load_config()
         self.setObjectName("TitleBar")
@@ -360,7 +359,7 @@ class CustomTitleBar(QFrame):
         self.logo_label.setPixmap(render_cat_head_icon(size=22).pixmap(22, 22))
         self.logo_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.brand_layout.addWidget(self.logo_label)
-        self.title_label = QLabel("SeventeethCAT")
+        self.title_label = QLabel("SeventeenthCAT")
         self.title_label.setObjectName("TitleLabel")
         self.title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.brand_layout.addWidget(self.title_label)
@@ -558,7 +557,6 @@ class CustomTitleBar(QFrame):
         else:
             menu.addAction("Войти по QR-коду").triggered.connect(lambda: self.menu_action_triggered.emit("login"))
         menu.addAction("Настройки").triggered.connect(lambda: self.menu_action_triggered.emit("settings"))
-        menu.addAction("Топ прослушиваний").triggered.connect(lambda: self.menu_action_triggered.emit("stats"))
         menu.addAction("Пульт с телефона (QR)").triggered.connect(lambda: self.menu_action_triggered.emit("remote"))
         menu.addAction("Проверить обновления").triggered.connect(lambda: self.menu_action_triggered.emit("check_updates"))
         menu.addSeparator()
@@ -604,9 +602,17 @@ class CustomTitleBar(QFrame):
 
     def _update_health_icon(self):
         colors = self._colors
-        healthy = (not self._health_pending and self._health and
-                   all(service.get("ok") for service in self._health.values()))
-        self.btn_health.setIcon(render_speedometer_icon(color=colors["accent_1"] if healthy else colors["muted"], size=18))
+        if self._health_pending or not self._health:
+            icon_color = colors["muted"]
+        else:
+            statuses = [bool(service.get("ok")) for service in self._health.values()]
+            if statuses and all(statuses):
+                icon_color = colors["accent_1"]
+            elif any(statuses):
+                icon_color = "#f59e0b"
+            else:
+                icon_color = "#ef4444"
+        self.btn_health.setIcon(render_speedometer_icon(color=icon_color, size=18))
 
     def paintEvent(self, event):
         painter = QPainter(self)

@@ -4,22 +4,20 @@ from contextlib import nullcontext
 
 from PyQt6.QtCore import Qt, QSize, QTimer, QSignalBlocker, pyqtSignal
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QListWidget,
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QListWidgetItem, QTabWidget, QStackedWidget, QMessageBox, QSizePolicy, QFileDialog,
 )
 
 from core.stats_manager import StatsManager, format_duration, FAVORITES_PLAYLIST_ID
 from core.deduplicator import UnifiedTrack
-from core.artist_backend import parse_track_artists
 from .components import (
-    PageHeader, EmptyState, ElidingLabel, ClickableArtistLabel,
+    PageHeader, EmptyState, ClickableArtistLabel,
     ResponsiveListWidget, DraggableTrackListWidget, icon_button, WheelSafeComboBox,
 )
-from .playlist_cover import PlaylistCoverWidget
 from .playlist_settings import PlaylistSettingsPage
 from .search_view import (
     TrackItemWidget, populate_tracks, track_signature, insert_track_row, remove_track_row)
-from .icons import render_settings_icon, render_trash_icon
+from .icons import render_settings_icon
 
 
 def stat_track(track_data):
@@ -35,7 +33,6 @@ def stat_track(track_data):
 
 
 class ArtistItemWidget(QWidget):
-    search_requested = pyqtSignal(str)
     artist_requested = pyqtSignal(str, dict)
 
     def __init__(self, rank, artist_data, parent=None):
@@ -68,7 +65,6 @@ class ArtistItemWidget(QWidget):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self.search_requested.emit(self.artist_name)
             self.artist_requested.emit(self.artist_name, {})
             event.accept()
         else:
@@ -128,7 +124,6 @@ def populate_stat_tracks(track_list, tracks, on_play, ym_backend=None, audio_pla
 
 
 class StatsView(QWidget):
-    artist_selected = pyqtSignal(str)
     artist_requested = pyqtSignal(str, dict)
     track_selected = pyqtSignal(list, int)
     playlist_selection_changed = pyqtSignal(object)
@@ -300,7 +295,6 @@ class StatsView(QWidget):
         self._schedule_refresh()
 
     def _on_favorite_changed(self, track=None, liked=False):
-        self._favorites_dirty = True
         self._on_favorites_updated()
 
     def _on_favorites_updated(self):
@@ -441,7 +435,6 @@ class StatsView(QWidget):
                 item = QListWidgetItem(self.artists_list)
                 item.setSizeHint(QSize(0, 52))
                 widget = ArtistItemWidget(index, artist)
-                widget.search_requested.connect(self.artist_selected.emit)
                 widget.artist_requested.connect(self.artist_requested.emit)
                 self.artists_list.setItemWidget(item, widget)
         self.artists_list.setVisible(bool(self.artists))
@@ -450,7 +443,6 @@ class StatsView(QWidget):
 
     def _refresh_library(self):
         self.load_stats(force=True)
-        self._favorites_dirty = True
         self._on_favorites_updated()
 
     def update_auth_state(self):
@@ -460,7 +452,7 @@ class StatsView(QWidget):
     def _load_playlists(self):
         if "playlists" not in self._dirty_sections:
             return
-        playlists = self.stats.get_library_playlists()
+        playlists = [p for p in self.stats.get_library_playlists() if p.get("id") != FAVORITES_PLAYLIST_ID]
         blocker = QSignalBlocker(self.combo_playlists)
         current_ids = [self.combo_playlists.itemData(index) for index in range(self.combo_playlists.count())]
         if current_ids != [playlist["id"] for playlist in playlists]:
@@ -674,16 +666,12 @@ class StatsView(QWidget):
         row = self.artists_list.row(item)
         if 0 <= row < len(self.artists):
             name = self.artists[row]["artist"]
-            self.artist_selected.emit(name)
             self.artist_requested.emit(name, {})
 
     def _activate(self, target, tracks, item):
         row = target.row(item)
         if 0 <= row < len(tracks):
             self.track_selected.emit(tracks, row)
-
-    def _on_play_stat_track(self, track_data):
-        self.track_selected.emit([stat_track(track_data)], 0)
 
     def showEvent(self, event):
         super().showEvent(event)

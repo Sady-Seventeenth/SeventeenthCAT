@@ -2,6 +2,7 @@ import hashlib
 import json
 import logging
 import re
+from collections import OrderedDict
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -10,6 +11,7 @@ import requests
 from core.deduplicator import UnifiedTrack, clean_string
 from core.yandex_backend import YandexBackend
 from core.config import CONFIG_DIR
+from core.version import APP_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +118,7 @@ class LyricsBackend:
     def __init__(self, proxy: str = ""):
         import threading
         self.proxy = (proxy or "").strip()
-        self._memory_cache = {}
+        self._memory_cache = OrderedDict()
         self._cache_lock = threading.Lock()
 
     def set_proxy(self, proxy: Optional[str]):
@@ -143,21 +145,22 @@ class LyricsBackend:
         if not track:
             return None
 
-        # 1. Check memory cache
-        cache_key = (track.source, track.track_id)
+        # 1. Check disk cache key & LRU memory cache (unified key)
+        cache_file = self._get_cache_path(track)
+        cache_key = cache_file.stem
         with self._cache_lock:
             if cache_key in self._memory_cache:
+                self._memory_cache.move_to_end(cache_key)
                 return self._memory_cache[cache_key]
 
         # 2. Check disk cache
-        cache_file = self._get_cache_path(track)
         if cache_file.exists():
             try:
                 data = json.loads(cache_file.read_text(encoding="utf-8"))
                 lyrics_obj = LyricsData.from_dict(data)
                 with self._cache_lock:
                     if len(self._memory_cache) >= 256:
-                        self._memory_cache.pop(next(iter(self._memory_cache)))
+                        self._memory_cache.popitem(last=False)
                     self._memory_cache[cache_key] = lyrics_obj
                 return lyrics_obj
             except Exception:
@@ -177,7 +180,7 @@ class LyricsBackend:
         if result and (result.lines or result.plain_text):
             with self._cache_lock:
                 if len(self._memory_cache) >= 256:
-                    self._memory_cache.pop(next(iter(self._memory_cache)))
+                    self._memory_cache.popitem(last=False)
                 self._memory_cache[cache_key] = result
             try:
                 cache_file.write_text(json.dumps(result.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
@@ -290,7 +293,7 @@ class LyricsBackend:
         if not clean_title:
             return None
 
-        headers = {"User-Agent": "SeventeenthCAT/1.3.1"}
+        headers = {"User-Agent": f"SeventeenthCAT/{APP_VERSION}"}
         proxies = self._get_proxies_dict()
 
         # 1. Exact get query

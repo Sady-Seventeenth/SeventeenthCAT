@@ -18,7 +18,6 @@ class PlaylistSettingsPage(QWidget):
     sync_requested = pyqtSignal()
     rename_requested = pyqtSignal(str)
     delete_requested = pyqtSignal()
-    cover_changed = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)

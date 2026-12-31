@@ -1,16 +1,11 @@
 from PyQt6.QtCore import Qt, QSize, pyqtSignal
-from PyQt6.QtWidgets import (
-    QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QListWidget,
-    QListWidgetItem, QTabWidget, QMenu, QInputDialog, QSizePolicy,
-)
+from PyQt6.QtWidgets import QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QListWidgetItem, QTabWidget, QMenu, QInputDialog, QSizePolicy
 
-from core.deduplicator import UnifiedTrack
 from core.search_ranker import prepare_search_results
 from core.stats_manager import StatsManager
 from core.cover_loader import TrackCoverWidget
 from core.artist_backend import parse_track_artists
 from core.tasks import TaskRunner
-from core.theme_manager import get_system_theme_colors
 from .components import ElidingLabel, ClickableArtistLabel, PageHeader, EmptyState, ResponsiveListWidget, icon_button
 from .icons import render_play_icon, render_pause_icon, render_heart_icon, render_options_icon, render_trash_icon
 
@@ -48,7 +43,7 @@ class TrackItemWidget(QWidget):
 
     def __init__(self, track, parent=None, ym_backend=None, audio_player=None,
                  compact=False, show_favorite=True, show_more=True, removable=False, fb_backend=None,
-                 click_on_release: bool = False):
+                 click_on_release: bool = False, show_source: bool = False):
         super().__init__(parent)
         self.track = track
         self.ym_backend = ym_backend
@@ -56,6 +51,7 @@ class TrackItemWidget(QWidget):
         self.fb_backend = fb_backend or getattr(audio_player, "fb_backend", None)
         self.stats = StatsManager.get_instance()
         self.compact = compact
+        self._always_show_source = bool(show_source)
         self._click_on_release = bool(click_on_release)
         self._press_pos = None
         self.setObjectName("TrackRow")
@@ -94,12 +90,13 @@ class TrackItemWidget(QWidget):
         column.addWidget(self.artist_lbl)
         layout.addWidget(metadata, 1)
 
-        self.source_badge = QLabel({"yandex": "ЯНДЕКС", "soundcloud": "SC", "local": "ФАЙЛ"}.get(track.source, track.source.upper()))
+        self.source_badge = QLabel(self._source_badge_text(track.source))
         self.source_badge.setObjectName("SourceBadge")
-        self.source_badge.setToolTip("Есть резервная версия SoundCloud" if track.fallback_stream_url else f"Источник: {track.source}")
+        self.source_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.source_badge.setToolTip("Есть резервная версия SoundCloud" if track.fallback_stream_url else f"Источник: {self._source_display_name(track.source)}")
         self.source_badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         layout.addWidget(self.source_badge)
-        self.source_badge.setVisible(not compact)
+        self.source_badge.setVisible(self._always_show_source or not compact)
 
         self.btn_fav = icon_button(render_heart_icon(size=18), "Добавить в любимые треки", 30, checkable=True)
         self.btn_fav.setObjectName("TrackHeartBtn")
@@ -155,6 +152,13 @@ class TrackItemWidget(QWidget):
         else:
             self.play_requested.emit(self.track)
 
+    def _source_badge_text(self, source: str) -> str:
+        return {"yandex": "ЯМ", "soundcloud": "СК", "local": "ФАЙЛ"}.get(source, source.upper())
+
+    @staticmethod
+    def _source_display_name(source: str) -> str:
+        return {"yandex": "Яндекс Музыка", "soundcloud": "SoundCloud", "local": "Локальный файл"}.get(source, source)
+
     def set_track(self, track):
         """Refresh changed metadata without discarding the row or its cover."""
         previous_cover = self.track.cover_url
@@ -163,8 +167,8 @@ class TrackItemWidget(QWidget):
         self.title_lbl.setText(track.title)
         self.artist_lbl.set_artists(parse_track_artists(track), track.artist)
         self.duration_label.setText(format_sec(track.duration_sec))
-        self.source_badge.setText({"yandex": "ЯНДЕКС", "soundcloud": "SC", "local": "ФАЙЛ"}.get(track.source, track.source.upper()))
-        self.source_badge.setToolTip("Есть резервная версия SoundCloud" if track.fallback_stream_url else f"Источник: {track.source}")
+        self.source_badge.setText(self._source_badge_text(track.source))
+        self.source_badge.setToolTip("Есть резервная версия SoundCloud" if track.fallback_stream_url else f"Источник: {self._source_display_name(track.source)}")
         if previous_cover != track.cover_url:
             self.cover_widget.load_url(track.cover_url)
         self._refresh_like()
@@ -187,7 +191,7 @@ class TrackItemWidget(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.source_badge.setVisible(not self.compact and self.width() >= 510)
+        self.source_badge.setVisible(True if self._always_show_source else (not self.compact and self.width() >= 510))
 
     def _show_track_menu(self):
         menu = QMenu(self)
@@ -208,13 +212,21 @@ class TrackItemWidget(QWidget):
         self.message_requested.emit("Трек добавлен в очередь." if added else "Этот трек уже есть в очереди.")
 
     def _add_to_playlist(self, playlist_id):
-        self.stats.add_to_playlist(playlist_id, self.track)
-        self.message_requested.emit("Трек добавлен в плейлист.")
+        added = self.stats.add_to_playlist(playlist_id, self.track)
+        if added is False:
+            self.message_requested.emit("Этот трек уже есть в плейлисте.")
+        else:
+            self.message_requested.emit("Трек добавлен в плейлист.")
 
     def _new_playlist(self):
         title, accepted = QInputDialog.getText(self, "Новый плейлист", "Название:")
         if accepted and title.strip():
-            self._add_to_playlist(self.stats.create_playlist(title))
+            try:
+                playlist_id = self.stats.create_playlist(title)
+            except ValueError as exc:
+                self.message_requested.emit(str(exc))
+                return
+            self._add_to_playlist(playlist_id)
 
     def contextMenuEvent(self, event):
         self._show_track_menu()
@@ -261,7 +273,8 @@ def _play_selected(tracks, on_play, selected) -> None:
 
 def _make_track_row(track_list, tracks, index, track, on_play, ym_backend=None, audio_player=None,
                     compact=False, message_callback=None, show_favorite=True, show_more=True,
-                    on_remove=None, fb_backend=None, artist_callback=None, click_on_release: bool = False):
+                    on_remove=None, fb_backend=None, artist_callback=None, click_on_release: bool = False,
+                    show_source: bool = False):
     item = QListWidgetItem()
     item.setSizeHint(QSize(0, 52 if compact else 62))
     item.setData(Qt.ItemDataRole.UserRole, index)
@@ -269,7 +282,7 @@ def _make_track_row(track_list, tracks, index, track, on_play, ym_backend=None, 
     widget = TrackItemWidget(track, ym_backend=ym_backend, audio_player=audio_player,
                              compact=compact, show_favorite=show_favorite, show_more=show_more,
                              removable=on_remove is not None, fb_backend=fb_backend,
-                             click_on_release=click_on_release)
+                             click_on_release=click_on_release, show_source=show_source)
     widget.play_requested.connect(
         lambda selected, lst=tracks, cb=on_play: _play_selected(lst, cb, selected))
     if message_callback:
@@ -284,13 +297,14 @@ def _make_track_row(track_list, tracks, index, track, on_play, ym_backend=None, 
 
 def insert_track_row(track_list, tracks, index, track, on_play, *, ym_backend=None, audio_player=None,
                      compact=False, message_callback=None, show_favorite=True, show_more=True,
-                     on_remove=None, fb_backend=None, artist_callback=None, click_on_release: bool = False):
+                     on_remove=None, fb_backend=None, artist_callback=None, click_on_release: bool = False,
+                     show_source: bool = False):
     """Insert one row without rebuilding the rest of the list."""
     index = max(0, min(int(index), len(tracks)))
     tracks.insert(index, track)
     return _make_track_row(track_list, tracks, index, track, on_play, ym_backend, audio_player,
                            compact, message_callback, show_favorite, show_more, on_remove, fb_backend,
-                           artist_callback, click_on_release=click_on_release)
+                           artist_callback, click_on_release=click_on_release, show_source=show_source)
 
 
 def remove_track_row(track_list, tracks, index):
@@ -308,7 +322,7 @@ def remove_track_row(track_list, tracks, index):
 
 def populate_tracks(track_list, tracks, on_play, ym_backend=None, audio_player=None, compact=False,
                     message_callback=None, show_favorite=True, show_more=True, on_remove=None, fb_backend=None,
-                    artist_callback=None, click_on_release: bool = False):
+                    artist_callback=None, click_on_release: bool = False, show_source: bool = False):
     bulk = getattr(track_list, "bulk_update", None)
     if bulk is not None:
         with bulk():
@@ -316,13 +330,15 @@ def populate_tracks(track_list, tracks, on_play, ym_backend=None, audio_player=N
             for index, track in enumerate(tracks):
                 _make_track_row(track_list, tracks, index, track, on_play, ym_backend, audio_player,
                                 compact, message_callback, show_favorite, show_more,
-                                on_remove, fb_backend, artist_callback, click_on_release=click_on_release)
+                                on_remove, fb_backend, artist_callback, click_on_release=click_on_release,
+                                show_source=show_source)
         return
     track_list.clear()
     for index, track in enumerate(tracks):
         _make_track_row(track_list, tracks, index, track, on_play, ym_backend, audio_player,
                         compact, message_callback, show_favorite, show_more,
-                        on_remove, fb_backend, artist_callback, click_on_release=click_on_release)
+                        on_remove, fb_backend, artist_callback, click_on_release=click_on_release,
+                        show_source=show_source)
     if hasattr(track_list, "sync_item_widget_widths"):
         track_list.sync_item_widget_widths()
 
@@ -397,6 +413,8 @@ class SearchView(QWidget):
         self.header.description_label.setText(f"«{query}»")
         self.ym_tracks, self.sc_tracks, self.current_tracks = [], [], []
         self._raw_ym_tracks, self._raw_sc_tracks = [], []
+        self._rendered_ym_sig = None
+        self._rendered_sc_sig = None
         self._errors = {}
         self._pending = {"yandex", "soundcloud"}
         self.ym_list.clear()
@@ -427,9 +445,30 @@ class SearchView(QWidget):
         self.current_tracks = results.merged_tracks
         self._render_results()
 
+    @staticmethod
+    def _tracks_signature(tracks):
+        return tuple(
+            (
+                str(getattr(t, "source", "") or ""),
+                str(getattr(t, "track_id", "") or ""),
+                str(getattr(t, "title", "") or ""),
+                str(getattr(t, "artist", "") or ""),
+                bool((getattr(t, "extra", None) or {}).get("is_fallback_active")),
+            )
+            for t in (tracks or ())
+        )
+
     def _render_results(self):
-        for target, tracks in ((self.ym_list, self.ym_tracks), (self.sc_list, self.sc_tracks)):
-            populate_tracks(target, tracks, self.track_selected.emit, self.ym_backend, self.audio_player,
+        ym_sig = self._tracks_signature(self.ym_tracks)
+        if ym_sig != getattr(self, "_rendered_ym_sig", None):
+            self._rendered_ym_sig = ym_sig
+            populate_tracks(self.ym_list, self.ym_tracks, self.track_selected.emit, self.ym_backend, self.audio_player,
+                            message_callback=self.message_requested.emit,
+                            artist_callback=self.artist_requested.emit)
+        sc_sig = self._tracks_signature(self.sc_tracks)
+        if sc_sig != getattr(self, "_rendered_sc_sig", None):
+            self._rendered_sc_sig = sc_sig
+            populate_tracks(self.sc_list, self.sc_tracks, self.track_selected.emit, self.ym_backend, self.audio_player,
                             message_callback=self.message_requested.emit,
                             artist_callback=self.artist_requested.emit)
         self.tabs.setTabText(0, f"Яндекс Музыка · {len(self.ym_tracks)}")
@@ -465,9 +504,6 @@ class SearchView(QWidget):
         row = target.row(item)
         if 0 <= row < len(tracks):
             self.track_selected.emit(tracks, row)
-
-    def _on_item_clicked(self, item):
-        self._activate_item(self.track_list, item)
 
     def cancel_tasks(self):
         for task in self._tasks:

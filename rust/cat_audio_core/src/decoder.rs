@@ -250,8 +250,8 @@ impl DecodedAudioSource {
                 let mut r = frame[1];
                 if ch == 4 {
                     // Quad: FL(0), FR(1), BL(2), BR(3)
-                    l += frame[2] * 0.5;
-                    r += frame[3] * 0.5;
+                    l = (l + frame[2] * 0.5) * 0.667;
+                    r = (r + frame[3] * 0.5) * 0.667;
                 } else {
                     if ch >= 3 {
                         let c = frame[2] * INV_SQRT2;
@@ -265,10 +265,15 @@ impl DecodedAudioSource {
                         if ch >= 8 {
                             l += frame[6] * 0.5;
                             r += frame[7] * 0.5;
+                            l *= 0.5;
+                            r *= 0.5;
+                        } else {
+                            l *= 0.58;
+                            r *= 0.58;
                         }
                     } else if ch >= 5 {
-                        l += frame[3] * 0.5;
-                        r += frame[4] * 0.5;
+                        l = (l + frame[3] * 0.5) * 0.58;
+                        r = (r + frame[4] * 0.5) * 0.58;
                     }
                 }
                 target.push(l.clamp(-1.0, 1.0));

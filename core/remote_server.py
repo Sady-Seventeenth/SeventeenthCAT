@@ -16,7 +16,6 @@ import http.cookies
 import http.server
 import json
 import logging
-import mimetypes
 import secrets
 import socket
 import sys
@@ -976,6 +975,73 @@ nav button.active::before {
   border-radius: 0 0 2px 2px;
   background: var(--accent-fg);
 }
+.src-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--muted);
+  background: rgba(255,255,255,0.08);
+  vertical-align: middle;
+}
+.vol-mute-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.vol-mute-btn:active { background: rgba(255,255,255,0.08); }
+.search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.btn-pill.danger {
+  background: #b91c1c;
+  color: #fff;
+  border-color: #ef4444;
+}
+.queue-note {
+  font-size: 11px;
+  color: var(--muted);
+  text-align: center;
+  padding: 6px 0 2px;
+}
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 76px;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 32px);
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: rgba(28, 30, 34, 0.96);
+  border: 1px solid rgba(255,255,255,0.12);
+  color: #f1f2ef;
+  font-size: 12px;
+  z-index: 90;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease;
+}
+.toast.show { opacity: 1; }
 </style>
 </head>
 <body>
@@ -1004,7 +1070,10 @@ nav button.active::before {
       </div>
       <div class="track-meta">
         <div class="track-title" id="npTitle">Ничего не играет</div>
-        <button class="track-artist" id="npArtist" type="button">Выберите трек или включите волну</button>
+        <div>
+          <button class="track-artist" id="npArtist" type="button">Выберите трек или включите волну</button>
+          <span class="src-badge" id="npSource" style="display:none"></span>
+        </div>
       </div>
       <div class="seek-wrap">
         <input id="seekRange" type="range" min="0" max="100" value="0" step="1">
@@ -1036,7 +1105,9 @@ nav button.active::before {
         </button>
       </div>
       <div class="vol-wrap">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+        <button class="vol-mute-btn" id="btnMute" type="button" aria-label="Без звука">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+        </button>
         <input id="volRange" type="range" min="0" max="100" value="70" step="1">
         <span class="vol-val" id="volVal">70%</span>
       </div>
@@ -1063,6 +1134,9 @@ nav button.active::before {
     <div class="search-box">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
       <input class="search-input" id="searchInput" type="search" placeholder="Поиск в Яндекс Музыке и SoundCloud">
+      <button class="search-clear" id="btnSearchClear" type="button" aria-label="Очистить" style="display:none">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
     </div>
     <div id="searchResultsWrap" style="display:none">
       <div class="segmented">
@@ -1103,6 +1177,8 @@ nav button.active::before {
     </div>
   </section>
 </main>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <nav>
   <button class="active" data-tab="now">
@@ -1164,14 +1240,38 @@ function fmtDur(item) {
   return sec > 0 ? fmtTime(sec) : '';
 }
 
+window._thumbFallback = function(img) {
+  const p = img && img.parentElement;
+  if (p) p.innerHTML = SVG_NOTE;
+};
+
+window._avatarFallback = function(img) {
+  const p = img && img.parentElement;
+  if (p) p.innerHTML = SVG_USER;
+};
+
 function thumbHtml(coverUrl) {
   if (!coverUrl) return `<div class="thumb">${SVG_NOTE}</div>`;
   const src = '/api/cover?url=' + encodeURIComponent(coverUrl);
-  return `<div class="thumb"><img src="${esc(src)}" alt="" loading="lazy" onerror="this.remove()"></div>`;
+  return `<div class="thumb"><img src="${esc(src)}" alt="" loading="lazy" onerror="_thumbFallback(this)"></div>`;
 }
 
 function setStatus(ok) {
   $('statusDot').className = 'status-dot ' + (ok ? 'online' : 'offline');
+}
+
+let toastTimer = null;
+let lastNonZeroVol = 70;
+let playlistsLoadedAt = 0;
+let clearQueueConfirmTimer = null;
+
+function showToast(msg) {
+  const el = $('toast');
+  if (!el) return;
+  el.textContent = String(msg || '');
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
 }
 
 async function sendCmd(action, payload = {}) {
@@ -1181,8 +1281,22 @@ async function sendCmd(action, payload = {}) {
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({action, payload})
     });
-    if (res.status === 401) { window.location.reload(); }
-  } catch (_) {}
+    if (res.status === 401) { window.location.reload(); return; }
+    if (res.status === 410) {
+      setStatus(false);
+      showToast('Список устарел, обновляем…');
+      setTimeout(() => setStatus(true), 2200);
+      if (activeTab === 'search' && typeof doSearch === 'function' && $('searchInput').value.trim()) {
+        doSearch();
+      }
+      return;
+    }
+    if (!res.ok) {
+      showToast('Не удалось выполнить команду');
+    }
+  } catch (_) {
+    showToast('Нет связи с плеером');
+  }
 }
 
 function applyAccent(accent, accentFg) {
@@ -1203,7 +1317,10 @@ function selectNavTab(tab) {
   activeTab = tab;
   document.querySelectorAll('nav button').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   showPanel('tab-' + tab);
-  if (tab === 'search') loadPlaylists();
+  if (tab === 'search' && (Date.now() - playlistsLoadedAt > 60000)) {
+    playlistsLoadedAt = Date.now();
+    loadPlaylists();
+  }
 }
 
 function renderState(s) {
@@ -1237,6 +1354,14 @@ function renderState(s) {
     npArtist.dataset.artist = '';
   }
 
+  const npSrc = $('npSource');
+  if (npSrc) {
+    const rawSrc = String((track && track.source) || state.source || '').toLowerCase();
+    const label = rawSrc === 'yandex' ? 'ЯМ' : (rawSrc === 'soundcloud' ? 'СК' : (rawSrc === 'local' ? 'ФАЙЛ' : ''));
+    npSrc.textContent = label;
+    npSrc.style.display = label ? 'inline-block' : 'none';
+  }
+
   $('btnPlay').innerHTML = isPlaying ? SVG_PAUSE : SVG_PLAY;
 
   if (coverUrl !== lastCoverUrl) {
@@ -1261,6 +1386,7 @@ function renderState(s) {
   }
   if (!volDragging) {
     const clampedVol = Math.max(0, Math.min(100, vol));
+    if (clampedVol > 0) lastNonZeroVol = clampedVol;
     $('volRange').value = clampedVol;
     $('volVal').textContent = clampedVol + '%';
   }
@@ -1270,31 +1396,40 @@ function renderState(s) {
   $('btnShuffle').classList.toggle('active', shuffle);
   $('btnRepeat').classList.toggle('active', repeat);
 
-  renderQueue(Array.isArray(state.queue) ? state.queue : [], Number(state.queue_index ?? -1));
+  renderQueue(
+    Array.isArray(state.queue) ? state.queue : [],
+    Number(state.queue_index ?? -1),
+    Number(state.queue_offset ?? 0),
+    Number(state.queue_total ?? (Array.isArray(state.queue) ? state.queue.length : 0)),
+  );
 }
 
-function renderQueue(queue, curIdx) {
+function renderQueue(queue, curIdx, offset = 0, total = 0) {
   const el = $('queueList');
   if (!queue.length) {
     el.innerHTML = '<div class="empty">Очередь пуста</div>';
     return;
   }
-  el.innerHTML = queue.map((item, idx) => {
+  const note = total > queue.length
+    ? `<div class="queue-note">Показано ${offset + 1}–${offset + queue.length} из ${total}</div>`
+    : '';
+  el.innerHTML = note + queue.map((item, idx) => {
+    const realIdx = offset + idx;
     const t = esc(item.title || 'Без названия');
     const a = esc(item.artist || '');
     const src = esc(item.source || '');
     const dur = fmtDur(item);
-    const cls = idx === curIdx ? 'item current' : 'item';
+    const cls = realIdx === curIdx ? 'item current' : 'item';
     return `<div class="${cls}">
       ${thumbHtml(item.cover_url)}
-      <div class="item-main" data-qidx="${idx}">
+      <div class="item-main" data-qidx="${realIdx}">
         <div class="item-title">${t}</div>
         <div class="item-sub">
-          <button class="artist-link" type="button" data-open-artist="${a}" data-artist-src="${src}">${a}</button>
+          <button class="artist-link" type="button" data-open-artist="${a}" data-artist-src="${src}" data-ym-id="${esc(item.ym_artist_id || '')}" data-sc-id="${esc(item.sc_user_id || '')}">${a}</button>
         </div>
       </div>
       ${dur ? `<span class="item-dur">${dur}</span>` : ''}
-      <button class="item-del" data-ridx="${idx}" aria-label="Удалить">${SVG_CLOSE}</button>
+      <button class="item-del" data-ridx="${realIdx}" aria-label="Удалить">${SVG_CLOSE}</button>
     </div>`;
   }).join('');
 }
@@ -1324,7 +1459,7 @@ function renderSearchTracks() {
       <div class="item-main" data-sid="${sid}" data-sidx="${i}" data-ssrc="${esc(searchTab)}">
         <div class="item-title">${title}</div>
         <div class="item-sub">
-          <button class="artist-link" type="button" data-open-artist="${artist}" data-artist-src="${src}">${artist}</button>
+          <button class="artist-link" type="button" data-open-artist="${artist}" data-artist-src="${src}" data-ym-id="${esc(t.ym_artist_id || '')}" data-sc-id="${esc(t.sc_user_id || '')}">${artist}</button>
         </div>
       </div>
       ${dur ? `<span class="item-dur">${dur}</span>` : ''}
@@ -1440,7 +1575,7 @@ function renderArtistPage() {
     <div class="sub-heading">Альбомы и релизы</div>
     <div class="carousel">
       ${albums.map((al, idx) => {
-        const cover = al.cover_url ? `<img src="${esc('/api/cover?url=' + encodeURIComponent(al.cover_url))}" alt="" loading="lazy" onerror="this.remove()">` : SVG_NOTE;
+        const cover = al.cover_url ? `<img src="${esc('/api/cover?url=' + encodeURIComponent(al.cover_url))}" alt="" loading="lazy" onerror="_thumbFallback(this)">` : SVG_NOTE;
         return `<button class="album-card" type="button" data-album-idx="${idx}">
           <div class="album-cover">${cover}</div>
           <div class="album-title">${esc(al.title || 'Альбом')}</div>
@@ -1462,7 +1597,7 @@ function renderArtistPage() {
   $('artistContent').innerHTML = `
     <div class="artist-hero">
       <div class="artist-avatar">
-        ${avatarSrc ? `<img src="${esc(avatarSrc)}" alt="" onerror="this.remove()">` : SVG_USER}
+        ${avatarSrc ? `<img src="${esc(avatarSrc)}" alt="" onerror="_avatarFallback(this)">` : SVG_USER}
       </div>
       <div class="artist-name">${esc(currentArtist.name || 'Исполнитель')}</div>
       ${genres ? `<div class="artist-genres">${esc(genres)}</div>` : ''}
@@ -1500,7 +1635,7 @@ async function openAlbum(album) {
 
 function renderAlbumPage() {
   const al = currentAlbum || {};
-  const cover = al.cover_url ? `<img src="${esc('/api/cover?url=' + encodeURIComponent(al.cover_url))}" alt="" onerror="this.remove()">` : SVG_NOTE;
+  const cover = al.cover_url ? `<img src="${esc('/api/cover?url=' + encodeURIComponent(al.cover_url))}" alt="" onerror="_thumbFallback(this)">` : SVG_NOTE;
   const rows = currentAlbumTracks.length ? currentAlbumTracks.map((t, i) => `
     <div class="item">
       ${thumbHtml(t.cover_url || al.cover_url)}
@@ -1528,7 +1663,12 @@ document.addEventListener('click', (e) => {
   const artistLink = e.target.closest('[data-open-artist]');
   if (artistLink) {
     e.stopPropagation();
-    openArtist(artistLink.dataset.openArtist, artistLink.dataset.artistSrc || '');
+    openArtist(
+      artistLink.dataset.openArtist,
+      artistLink.dataset.artistSrc || '',
+      artistLink.dataset.ymId || '',
+      artistLink.dataset.scId || '',
+    );
     return;
   }
   const albumCard = e.target.closest('[data-album-idx]');
@@ -1623,8 +1763,26 @@ $('searchSegSc').onclick = () => { searchTab = 'soundcloud'; renderSearchTracks(
 $('searchInput').addEventListener('input', (e) => {
   clearTimeout(searchTimer);
   const q = e.target.value;
+  $('btnSearchClear').style.display = q ? 'inline-flex' : 'none';
   searchTimer = setTimeout(() => doSearch(q), 320);
 });
+
+$('btnSearchClear').onclick = () => {
+  clearTimeout(searchTimer);
+  $('searchInput').value = '';
+  $('btnSearchClear').style.display = 'none';
+  $('searchResultsWrap').style.display = 'none';
+  $('searchResults').innerHTML = '';
+};
+
+$('btnMute').onclick = () => {
+  const cur = Number($('volRange').value || 0);
+  const next = cur > 0 ? 0 : (lastNonZeroVol > 0 ? lastNonZeroVol : 70);
+  if (cur > 0) lastNonZeroVol = cur;
+  $('volRange').value = next;
+  $('volVal').textContent = next + '%';
+  sendCmd('set_volume', { volume: next });
+};
 
 // Controls
 $('btnPlay').onclick = () => sendCmd('play_pause');
@@ -1633,7 +1791,25 @@ $('btnNext').onclick = () => sendCmd('next');
 $('btnLike').onclick = () => sendCmd('toggle_like');
 $('btnShuffle').onclick = () => sendCmd('toggle_shuffle');
 $('btnRepeat').onclick = () => sendCmd('toggle_repeat');
-$('btnClearQueue').onclick = () => sendCmd('clear_upcoming');
+$('btnClearQueue').onclick = () => {
+  const btn = $('btnClearQueue');
+  if (btn.dataset.confirming === '1') {
+    clearTimeout(clearQueueConfirmTimer);
+    btn.dataset.confirming = '0';
+    btn.classList.remove('danger');
+    btn.textContent = 'Очистить далее';
+    sendCmd('clear_upcoming');
+    return;
+  }
+  btn.dataset.confirming = '1';
+  btn.classList.add('danger');
+  btn.textContent = 'Точно очистить?';
+  clearQueueConfirmTimer = setTimeout(() => {
+    btn.dataset.confirming = '0';
+    btn.classList.remove('danger');
+    btn.textContent = 'Очистить далее';
+  }, 3000);
+};
 $('btnWave').onclick = () => sendCmd('start_wave');
 
 $('seekRange').addEventListener('input', (e) => {
@@ -1729,6 +1905,8 @@ class RemoteControlServer(QObject):
         self._state: dict[str, Any] = {}
         self._state_version = 0
 
+        self._session_id = 0
+        self._active_sse_sockets: set = set()
         self._clients_lock = threading.Lock()
         self._client_count = 0
 
@@ -1838,20 +2016,31 @@ class RemoteControlServer(QObject):
             expected = self._pin
         return hmac.compare_digest(candidate, expected)
 
+    def _prune_auth_maps_locked(self, now: float) -> None:
+        expired_lockouts = [k for k, v in self._auth_lockouts.items() if v <= now]
+        for k in expired_lockouts:
+            self._auth_lockouts.pop(k, None)
+            self._auth_failures.pop(k, None)
+        expired_failures = [
+            k for k, ts_list in self._auth_failures.items()
+            if not any(now - t < PIN_LOCKOUT_SECONDS for t in ts_list)
+        ]
+        for k in expired_failures:
+            self._auth_failures.pop(k, None)
+
     def _check_pin_lockout(self, ip: str) -> float:
         now = time.monotonic()
         with self._auth_lock:
+            self._prune_auth_maps_locked(now)
             until = self._auth_lockouts.get(ip, 0.0)
             if until > now:
                 return until - now
-            if ip in self._auth_lockouts:
-                del self._auth_lockouts[ip]
-                self._auth_failures.pop(ip, None)
         return 0.0
 
     def _record_pin_failure(self, ip: str) -> float:
         now = time.monotonic()
         with self._auth_lock:
+            self._prune_auth_maps_locked(now)
             attempts = [t for t in self._auth_failures.get(ip, []) if now - t < PIN_LOCKOUT_SECONDS]
             attempts.append(now)
             self._auth_failures[ip] = attempts
@@ -1970,6 +2159,8 @@ class RemoteControlServer(QObject):
             return True, self.get_access_url()
 
         self._stop_event.clear()
+        with self._clients_lock:
+            self._session_id += 1
         handler_cls = self._make_handler_class()
         try:
             server = _ReusableThreadingHTTPServer((self._host, self._port), handler_cls)
@@ -2016,9 +2207,21 @@ class RemoteControlServer(QObject):
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=2.0)
 
+            self._stop_event.set()
         with self._clients_lock:
+            stale_sockets = list(self._active_sse_sockets)
+            self._active_sse_sockets.clear()
             changed = self._client_count != 0
             self._client_count = 0
+        for sock in stale_sockets:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+            try:
+                sock.close()
+            except Exception:
+                pass
         if changed:
             self.clients_changed.emit(0)
 
@@ -2031,6 +2234,7 @@ class RemoteControlServer(QObject):
 
         class _Handler(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            timeout = 10
 
             def log_message(self, fmt: str, *args: Any) -> None:
                 logger.debug("RemoteHTTP %s - " + fmt, self.address_string(), *args)
@@ -2260,14 +2464,38 @@ class RemoteControlServer(QObject):
                     self._send_json(400, {"error": "payload must be an object"})
                     return
                 payload = owner._enrich_command_payload(action, payload)
+                if action in ("play_search_result", "play_artist_track", "play_album_track") and not isinstance(payload.get("track"), dict):
+                    self._send_json(410, {"ok": False, "code": "cache_expired", "error": "Список устарел, обновите страницу"})
+                    return
+                if action == "play_artist" and not isinstance(payload.get("tracks"), list):
+                    self._send_json(410, {"ok": False, "code": "cache_expired", "error": "Список устарел, обновите страницу"})
+                    return
                 owner.command_received.emit(action, payload)
                 self._send_json(200, {"ok": True, "action": action})
+
+            @staticmethod
+            def _sniff_image_content_type(raw: bytes) -> Optional[str]:
+                if raw.startswith(b"\xff\xd8\xff"):
+                    return "image/jpeg"
+                if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+                    return "image/png"
+                if raw.startswith((b"GIF87a", b"GIF89a")):
+                    return "image/gif"
+                if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+                    return "image/webp"
+                if raw.startswith(b"BM"):
+                    return "image/bmp"
+                return None
 
             def _handle_cover(self, query: dict[str, list[str]]) -> None:
                 url = (query.get("url") or [""])[0].strip()
                 cb = owner._cover_bytes_callback
                 if not url or cb is None:
                     self._send_bytes(404, b"", "text/plain")
+                    return
+                scheme = urllib.parse.urlsplit(url).scheme.lower()
+                if scheme not in ("http", "https"):
+                    self._send_bytes(400, b"", "text/plain")
                     return
                 try:
                     result = cb(url)
@@ -2279,18 +2507,20 @@ class RemoteControlServer(QObject):
                     self._send_bytes(404, b"", "text/plain")
                     return
                 if isinstance(result, tuple) and len(result) == 2:
-                    raw, ctype = result
-                    content_type = str(ctype or "image/jpeg")
+                    raw, _ctype = result
                 else:
                     raw = result
-                    guessed, _ = mimetypes.guess_type(urllib.parse.urlsplit(url).path)
-                    content_type = guessed or "image/jpeg"
                 if not isinstance(raw, (bytes, bytearray)) or len(raw) == 0:
+                    self._send_bytes(404, b"", "text/plain")
+                    return
+                raw_bytes = bytes(raw)
+                content_type = self._sniff_image_content_type(raw_bytes)
+                if not content_type:
                     self._send_bytes(404, b"", "text/plain")
                     return
                 self._send_bytes(
                     200,
-                    bytes(raw),
+                    raw_bytes,
                     content_type,
                     [("Cache-Control", "private, max-age=300")],
                 )
@@ -2407,7 +2637,14 @@ class RemoteControlServer(QObject):
                 self.send_header("X-Accel-Buffering", "no")
                 self.end_headers()
                 self.close_connection = True
+                try:
+                    self.connection.settimeout(None)
+                except Exception:
+                    pass
 
+                session_id = owner._session_id
+                with owner._clients_lock:
+                    owner._active_sse_sockets.add(self.connection)
                 owner._adjust_client_count(1)
                 last_version = -1
                 last_keepalive = time.monotonic()
@@ -2434,6 +2671,14 @@ class RemoteControlServer(QObject):
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                     pass
                 finally:
-                    owner._adjust_client_count(-1)
+                    should_emit = False
+                    with owner._clients_lock:
+                        owner._active_sse_sockets.discard(self.connection)
+                        if owner._session_id == session_id:
+                            owner._client_count = max(0, owner._client_count - 1)
+                            count = owner._client_count
+                            should_emit = True
+                    if should_emit:
+                        owner.clients_changed.emit(count)
 
         return _Handler

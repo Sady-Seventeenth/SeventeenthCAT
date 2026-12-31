@@ -230,9 +230,6 @@ class ArtistBackend:
     ) -> bool:
         if track is None:
             return False
-
-        target_norm = _norm_name(artist_name)
-        target_clean = clean_string(artist_name)
         extra = getattr(track, "extra", None) or {}
 
         ym_track = extra.get("yandex_track")

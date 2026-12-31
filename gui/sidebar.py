@@ -5,19 +5,18 @@ from PyQt6.QtWidgets import QFrame, QWidget, QLabel, QPushButton, QVBoxLayout, Q
 from core.config import load_config, update_config
 from core.stats_manager import StatsManager, FAVORITES_PLAYLIST_ID
 from core.theme_manager import get_system_theme_colors
-from .components import repolish, icon_button, ElidingLabel, SmoothScrollArea
+from .components import icon_button, ElidingLabel, SmoothScrollArea
 from .doodles import draw_ambient_doodles, draw_pixel_textured_backdrop
 from .mascot import DoodleWidget, draw_background_stars
 from .playlist_cover import PlaylistCoverWidget
 from .icons import (
-    render_menu_icon, render_home_icon, render_search_icon, render_library_icon,
+    render_menu_icon, render_home_icon, render_library_icon,
     render_plus_icon, render_favorite_box_icon, render_playlist_icon,
 )
 
 
 class Sidebar(QFrame):
     page_changed = pyqtSignal(str)
-    search_focus_requested = pyqtSignal()
     create_playlist_requested = pyqtSignal()
     playlist_requested = pyqtSignal(int)
     collapsed_changed = pyqtSignal(bool)
@@ -60,9 +59,8 @@ class Sidebar(QFrame):
         self._buttons = {}
         self._renderers = {}
         self.btn_wave = self._nav("wave", "Главная", render_home_icon, "Главная · моя волна")
-        self.btn_search = self._nav("search", "Поиск", render_search_icon, "Поиск музыки (Ctrl+F)")
-        self.btn_stats = self._nav("stats", "Топ прослушиваний", render_library_icon,
-                                   "История и статистика прослушиваний")
+        self.btn_stats = self._nav("stats", "Медиатека", render_library_icon,
+                                   "Медиатека: история, топ треков, артисты и плейлисты")
         divider = QFrame()
         divider.setObjectName("Divider")
         divider.setFixedHeight(1)
@@ -131,9 +129,12 @@ class Sidebar(QFrame):
 
     def _on_width_animation_finished(self):
         window = self.window()
-        if hasattr(window, "wave_view") and hasattr(window.wave_view, "cat_mascot"):
-            window.wave_view.cat_mascot.set_render_suspended(False)
-            window.wave_view.visualizer.set_render_suspended(False)
+        if hasattr(window, "wave_view"):
+            if hasattr(window.wave_view, "set_external_render_suspended"):
+                window.wave_view.set_external_render_suspended("sidebar", False)
+            elif hasattr(window.wave_view, "cat_mascot"):
+                window.wave_view.cat_mascot.set_render_suspended(False)
+                window.wave_view.visualizer.set_render_suspended(False)
         self._apply_collapsed_visuals(self.is_collapsed)
         if getattr(self, "_persist_on_animation", True):
             update_config(sidebar_collapsed=self.is_collapsed)
@@ -148,9 +149,12 @@ class Sidebar(QFrame):
         self.btn_collapse.setAccessibleName(self.btn_collapse.toolTip())
         if animate:
             window = self.window()
-            if hasattr(window, "wave_view") and hasattr(window.wave_view, "cat_mascot"):
-                window.wave_view.cat_mascot.set_render_suspended(True)
-                window.wave_view.visualizer.set_render_suspended(True)
+            if hasattr(window, "wave_view"):
+                if hasattr(window.wave_view, "set_external_render_suspended"):
+                    window.wave_view.set_external_render_suspended("sidebar", True)
+                elif hasattr(window.wave_view, "cat_mascot"):
+                    window.wave_view.cat_mascot.set_render_suspended(True)
+                    window.wave_view.visualizer.set_render_suspended(True)
             if not collapse:
                 self._apply_collapsed_visuals(False)
             self._width_animation.setStartValue(self.width())
@@ -175,8 +179,8 @@ class Sidebar(QFrame):
                 active = False
             button.setChecked(active)
             button.setIcon(self._renderers[name](color=colors["accent_1"] if active else colors["muted"], size=18))
-        for playlist_id, (button, icon, label) in self._playlist_buttons.items():
-            active = playlist_id == collection
+        for pid, (button, icon, label) in self._playlist_buttons.items():
+            active = pid == collection
             button.setChecked(active)
             if isinstance(icon, QLabel):
                 icon.setPixmap(render_playlist_icon(color=colors["accent_1"] if active else colors["muted"], size=18).pixmap(18, 18))

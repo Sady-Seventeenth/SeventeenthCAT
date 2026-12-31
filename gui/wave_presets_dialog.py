@@ -1,8 +1,5 @@
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel,
-    QCheckBox, QPushButton, QLineEdit, QSlider,
-)
+from PyQt6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel, QCheckBox, QPushButton, QLineEdit
 
 from core.wave import (
     MOODS, DIVERSITIES, LANGUAGES, BUILTIN_PRESETS, active_preset,
@@ -21,7 +18,7 @@ class WavePresetsDialog(QDialog):
         self.setWindowTitle("Пресеты моей волны")
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
         self.setMinimumWidth(450)
-        self.resize(520, 520)
+        self.resize(520, 570)
         self._loading = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 18, 20, 18)
@@ -55,9 +52,18 @@ class WavePresetsDialog(QDialog):
         self.slider_balance.setPageStep(25)
         self.slider_balance.setValue(50)
         self.slider_balance.setAccessibleName("Баланс источников")
+        slider_row = QHBoxLayout()
+        slider_row.setSpacing(8)
+        lbl_ym = QLabel("ЯМ")
+        lbl_ym.setObjectName("MutedLabel")
+        lbl_sc = QLabel("СК")
+        lbl_sc.setObjectName("MutedLabel")
+        slider_row.addWidget(lbl_ym)
+        slider_row.addWidget(self.slider_balance, 1)
+        slider_row.addWidget(lbl_sc)
         self.lbl_balance = QLabel("50% Яндекс / 50% SoundCloud")
         self.lbl_balance.setObjectName("BalanceLabel")
-        balance_container.addWidget(self.slider_balance)
+        balance_container.addLayout(slider_row)
         balance_container.addWidget(self.lbl_balance)
         form.addRow("Источники", balance_container)
 

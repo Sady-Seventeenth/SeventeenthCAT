@@ -5,6 +5,7 @@ dark green wallpapers with small purple highlights must still produce a green UI
 """
 
 import colorsys
+import logging
 import math
 import os
 import re
@@ -15,6 +16,8 @@ from pathlib import Path
 from typing import Dict, Optional, Tuple
 
 from .config import load_config
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_ACCENT = "#550000"
 # Palette extraction may run in a background worker while paint events read the
@@ -111,7 +114,7 @@ def extract_palette_from_image(img_path: str) -> Tuple[str, str]:
                 _hex_rgb(colorsys.hsv_to_rgb((hue + 0.025) % 1, saturation * 0.82, min(0.95, brightness + 0.08))),
             )
     except (OSError, ValueError) as exc:
-        print(f"Wallpaper palette unavailable: {exc}")
+        logger.debug("Wallpaper palette unavailable: %s", exc)
         accent = get_dwm_accent_color()
         return accent, accent
 
@@ -119,16 +122,6 @@ def extract_palette_from_image(img_path: str) -> Tuple[str, str]:
 @lru_cache(maxsize=8)
 def _cached_palette(path: str, modified_ns: int, size: int):
     return extract_palette_from_image(path)
-
-
-def invalidate_theme_cache():
-    global _theme_cache, _theme_checked_at, _theme_signature, _theme_setting
-    with _theme_lock:
-        _theme_cache = None
-        _theme_checked_at = 0.0
-        _theme_signature = None
-        _theme_setting = None
-        _cached_palette.cache_clear()
 
 
 def _mix(base, accent, amount):

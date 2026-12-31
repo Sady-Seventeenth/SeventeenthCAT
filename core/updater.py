@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -36,6 +39,33 @@ class UpdateInfo:
     asset_size: int
     html_url: str
     error: str = ""
+    asset_sha256: str = ""
+    checksum_url: str = ""
+
+
+_SHA256_HEX_RE = re.compile(r"\b([0-9a-fA-F]{64})\b")
+
+
+def _extract_sha256_digest(value: str) -> str:
+    """Extract a normalized 64-char lowercase SHA-256 hex digest if present."""
+    raw = str(value or "").strip()
+    if raw.lower().startswith("sha256:"):
+        raw = raw.split(":", 1)[1].strip()
+    if len(raw) == 64 and all(ch in "0123456789abcdefABCDEF" for ch in raw):
+        return raw.lower()
+    return ""
+
+
+def verify_file_sha256(path: Path, expected_hex: str) -> bool:
+    """Return True if the file's SHA-256 matches ``expected_hex`` (constant-time)."""
+    expected = _extract_sha256_digest(expected_hex)
+    if not expected:
+        return False
+    hasher = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(_CHUNK_SIZE), b""):
+            hasher.update(chunk)
+    return hmac.compare_digest(hasher.hexdigest().lower(), expected)
 
 
 def _build_proxies(proxy: str) -> Optional[dict[str, str]]:
@@ -49,7 +79,71 @@ def _normalize_tag(tag: str) -> str:
     return str(tag or "").strip().lstrip("vV")
 
 
-def _select_zip_asset(assets: list[dict]) -> tuple[str, str, int]:
+def _find_checksum_url(assets: list[dict], asset_name: str) -> str:
+    """Find a companion SHA-256 checksum asset URL if published alongside the release."""
+    target_lower = (asset_name or "").lower()
+    fallback_url = ""
+    for asset in assets or []:
+        if not isinstance(asset, dict):
+            continue
+        name = str(asset.get("name") or "").strip()
+        url = str(asset.get("browser_download_url") or "").strip()
+        name_lower = name.lower()
+        if not name_lower or not url:
+            continue
+        if name_lower.endswith((".sha256", ".sha256.txt")) or "sha256sum" in name_lower:
+            if target_lower and target_lower in name_lower:
+                return url
+            if not fallback_url:
+                fallback_url = url
+    return fallback_url
+
+
+def _resolve_expected_sha256(update_info: UpdateInfo, proxy: str = "") -> str:
+    """Resolve expected SHA-256 digest from API metadata or companion checksum file."""
+    direct = _extract_sha256_digest(update_info.asset_sha256)
+    if direct:
+        return direct
+    if not update_info.checksum_url:
+        return ""
+    try:
+        with requests.get(
+            update_info.checksum_url,
+            headers={"User-Agent": _USER_AGENT},
+            proxies=_build_proxies(proxy),
+            stream=True,
+            timeout=(10, 10),
+        ) as resp:
+            resp.raise_for_status()
+            buf = bytearray()
+            for chunk in resp.iter_content(chunk_size=4096):
+                if not chunk:
+                    continue
+                buf.extend(chunk)
+                if len(buf) > 64 * 1024:
+                    logger.warning("Checksum file exceeds 64 KB limit: %s", update_info.checksum_url)
+                    return ""
+            text = buf.decode("utf-8", errors="ignore")
+    except Exception as exc:
+        logger.warning("Failed to fetch checksum file %s: %s", update_info.checksum_url, exc)
+        return ""
+
+    target_lower = (update_info.asset_name or "").lower()
+    candidates: list[str] = []
+    for line in text.splitlines():
+        match = _SHA256_HEX_RE.search(line)
+        if not match:
+            continue
+        digest = match.group(1).lower()
+        candidates.append(digest)
+        if target_lower and target_lower in line.lower():
+            return digest
+    if len(candidates) == 1:
+        return candidates[0]
+    return ""
+
+
+def _select_zip_asset(assets: list[dict]) -> tuple[str, str, int, str, str]:
     """Select best .zip release asset, preferring one containing 'win64'."""
     zip_candidates: list[dict] = []
     for asset in assets or []:
@@ -62,16 +156,21 @@ def _select_zip_asset(assets: list[dict]) -> tuple[str, str, int]:
         zip_candidates.append(asset)
 
     if not zip_candidates:
-        return "", "", 0
+        return "", "", 0, "", ""
 
     preferred = next(
         (a for a in zip_candidates if "win64" in str(a.get("name") or "").lower()),
         zip_candidates[0],
     )
+    asset_name = str(preferred.get("name") or "")
+    asset_sha256 = _extract_sha256_digest(str(preferred.get("digest") or ""))
+    checksum_url = _find_checksum_url(assets, asset_name)
     return (
         str(preferred.get("browser_download_url") or ""),
-        str(preferred.get("name") or ""),
+        asset_name,
         int(preferred.get("size") or 0),
+        asset_sha256,
+        checksum_url,
     )
 
 
@@ -115,7 +214,9 @@ def check_for_update(
     latest_version = _normalize_tag(tag_name) or current_version
     release_notes = str(payload.get("body") or "").strip()
     html_url = str(payload.get("html_url") or fallback_html).strip()
-    download_url, asset_name, asset_size = _select_zip_asset(payload.get("assets") or [])
+    download_url, asset_name, asset_size, asset_sha256, checksum_url = _select_zip_asset(
+        payload.get("assets") or []
+    )
 
     try:
         has_update = Version(latest_version) > Version(_normalize_tag(current_version))
@@ -131,6 +232,8 @@ def check_for_update(
             asset_size=asset_size,
             html_url=html_url,
             error=f"Invalid version: {exc}",
+            asset_sha256=asset_sha256,
+            checksum_url=checksum_url,
         )
 
     return UpdateInfo(
@@ -143,6 +246,8 @@ def check_for_update(
         asset_size=asset_size,
         html_url=html_url,
         error="",
+        asset_sha256=asset_sha256,
+        checksum_url=checksum_url,
     )
 
 
@@ -181,6 +286,7 @@ def download_update(
             header_total = response.headers.get("Content-Length")
             total_bytes = int(header_total) if header_total and header_total.isdigit() else int(update_info.asset_size or 0)
             downloaded = 0
+            hasher = hashlib.sha256()
 
             with open(target_path, "wb") as handle:
                 for chunk in response.iter_content(chunk_size=_CHUNK_SIZE):
@@ -189,12 +295,22 @@ def download_update(
                     if not chunk:
                         continue
                     handle.write(chunk)
+                    hasher.update(chunk)
                     downloaded += len(chunk)
                     if progress_cb is not None:
                         progress_cb(downloaded, total_bytes)
 
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("Update download cancelled")
+
+        # Verify SHA-256 checksum when published by GitHub Release metadata.
+        expected_sha256 = _resolve_expected_sha256(update_info, proxy=proxy)
+        if expected_sha256:
+            actual_sha256 = hasher.hexdigest().lower()
+            if not hmac.compare_digest(actual_sha256, expected_sha256):
+                raise ValueError(f"SHA-256 checksum mismatch for {raw_name}")
+        else:
+            logger.warning("No SHA-256 digest published for %s; relying on HTTPS + ZIP CRC", raw_name)
 
         # Verify ZIP archive integrity before handing it to the installer.
         with zipfile.ZipFile(target_path, "r") as zf:
@@ -247,15 +363,42 @@ $newExePath = Join-Path $stagingDir $exeName
 $newInternalDir = Join-Path $stagingDir '_internal'
 $backupExePath = Join-Path $backupDir $exeName
 $backupInternalDir = Join-Path $backupDir '_internal'
+$logDir = Join-Path $env:USERPROFILE '.seventeenth_cat'
+$logFile = Join-Path $logDir 'update_error.log'
+
+function Write-UpdateError([string]$message) {{
+    try {{
+        if (-not (Test-Path -LiteralPath $logDir)) {{
+            New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+        }}
+        $stamp = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+        Add-Content -LiteralPath $logFile -Value "[$stamp] $message" -Encoding UTF8
+    }}
+    catch {{
+    }}
+}}
 
 # 1. Wait up to 20 seconds for the running process to exit.
+$exited = $false
 $deadline = (Get-Date).AddSeconds(20)
 while ((Get-Date) -lt $deadline) {{
     $proc = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
     if ($null -eq $proc) {{
+        $exited = $true
         break
     }}
     Start-Sleep -Milliseconds 250
+}}
+
+if (-not $exited) {{
+    Write-UpdateError "Update aborted: process PID $targetPid did not exit within 20 seconds."
+    if (Test-Path -LiteralPath $stagingDir) {{
+        Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+    }}
+    if ($scriptPath -and (Test-Path -LiteralPath $scriptPath)) {{
+        Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue
+    }}
+    exit 1
 }}
 
 # 2. Backup current executable and _internal directory.
@@ -265,6 +408,7 @@ if (Test-Path -LiteralPath $backupDir) {{
 New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
 
 $succeeded = $false
+$rolledBack = $false
 try {{
     if (Test-Path -LiteralPath $exePath) {{
         Copy-Item -LiteralPath $exePath -Destination $backupExePath -Force
@@ -289,6 +433,8 @@ try {{
     $succeeded = $true
 }}
 catch {{
+    $updateErr = $_.Exception.Message
+    Write-UpdateError "Update failed: $updateErr"
     # 4. Roll back from _update_backup on any exception.
     try {{
         if (Test-Path -LiteralPath $backupExePath) {{
@@ -300,14 +446,17 @@ catch {{
             }}
             Copy-Item -LiteralPath $backupInternalDir -Destination $internalDir -Recurse -Force
         }}
+        $rolledBack = $true
+        Write-UpdateError "Rollback succeeded; backup restored."
     }}
     catch {{
-        # Best-effort rollback; leave diagnostics in temp folder if needed.
+        $rollbackErr = $_.Exception.Message
+        Write-UpdateError "Rollback FAILED: $rollbackErr. Backup preserved at $backupDir"
     }}
 }}
 finally {{
-    # 5. Clean up backup and staging directories.
-    if (Test-Path -LiteralPath $backupDir) {{
+    # 5. Clean up staging dir; preserve backup dir if rollback failed.
+    if (($succeeded -or $rolledBack) -and (Test-Path -LiteralPath $backupDir)) {{
         Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
     }}
     if (Test-Path -LiteralPath $stagingDir) {{

@@ -118,7 +118,11 @@ class HealthChecker(QObject):
     def check_all(self, proxy=None):
         proxy = self.proxy if proxy is None else proxy
         proxies = {"http": proxy, "https": proxy} if proxy else None
-        cid = self.fallback_backend.get_active_client_id() if self.fallback_backend else "qLcgHhXgeEFFaSolTB9I71LBsqncsD93"
+        if self.fallback_backend:
+            cid = self.fallback_backend.get_active_client_id()
+        else:
+            from .fallback_backend import FallbackBackend
+            cid = FallbackBackend().get_active_client_id()
         report = {}
         for source, url, options in (
             ("yandex", "https://api.music.yandex.net/ping", {"proxies": proxies, "headers": {"Cache-Control": "no-cache"}}),

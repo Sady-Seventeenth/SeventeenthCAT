@@ -3,13 +3,9 @@ import re
 import random
 import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import List, Tuple, Dict, Any, Optional
+from typing import List, Tuple, Dict, Optional
 
-from .deduplicator import (
-    UnifiedTrack, deduplicate_and_merge, is_track_censored,
-    is_duplicate_song, is_duplicate_track, arrange_with_artist_spacing,
-    parse_sc_title, normalize_song_title, clean_string, GENERIC_SHORT_TITLES
-)
+from .deduplicator import UnifiedTrack, deduplicate_and_merge, is_track_censored, is_duplicate_song, is_duplicate_track, arrange_with_artist_spacing, normalize_song_title, GENERIC_SHORT_TITLES
 from .stats_manager import StatsManager
 
 logger = logging.getLogger(__name__)
@@ -494,7 +490,8 @@ class HybridRecommendationEngine:
 
         # 1 & 2. Fetch related tracks and artist/mood searches for seeds in parallel
         if fav_seeds:
-            with ThreadPoolExecutor(max_workers=4, thread_name_prefix="wave-sc-seed") as pool:
+            pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="wave-sc-seed")
+            try:
                 related_futures = [pool.submit(_fetch_seed_related, s) for s in fav_seeds]
                 search_futures = [pool.submit(_fetch_seed_search, s) for s in fav_seeds]
                 for fut in as_completed(related_futures):
@@ -512,8 +509,8 @@ class HybridRecommendationEngine:
                             _consume_tracks(fut.result())
                         except Exception:
                             logger.debug("Ignored exception in %s", "add_track", exc_info=True)
-                for fut in related_futures + search_futures:
-                    fut.cancel()
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
 
         # 3. Fill candidate slots by querying user's top/favorite artists from stats.db in parallel chunks
         if len(candidates) < count:
@@ -530,7 +527,8 @@ class HybridRecommendationEngine:
                 artist_names = artist_names[:12]
 
                 if artist_names:
-                    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="wave-sc-art") as pool:
+                    pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="wave-sc-art")
+                    try:
                         for start in range(0, len(artist_names), 4):
                             if len(candidates) >= count:
                                 break
@@ -543,12 +541,15 @@ class HybridRecommendationEngine:
                                     _consume_tracks(fut.result())
                                 except Exception:
                                     logger.debug("Ignored exception in %s", "add_track", exc_info=True)
+                    finally:
+                        pool.shutdown(wait=False, cancel_futures=True)
             except Exception:
                 logger.debug("Ignored exception in %s", "add_track", exc_info=True)
 
         # 4. Fallback only if user has no listening history/favorites at all
         if len(candidates) < count and not fav_seeds:
-            with ThreadPoolExecutor(max_workers=4, thread_name_prefix="wave-sc-tag") as pool:
+            pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="wave-sc-tag")
+            try:
                 futs = [pool.submit(self._sc_search, tag, 8) for tag in tags[:4]]
                 for fut in as_completed(futs):
                     if len(candidates) >= count:
@@ -557,6 +558,8 @@ class HybridRecommendationEngine:
                         _consume_tracks(fut.result())
                     except Exception:
                         logger.debug("Ignored exception in %s", "add_track", exc_info=True)
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
 
         return candidates[:count]
 

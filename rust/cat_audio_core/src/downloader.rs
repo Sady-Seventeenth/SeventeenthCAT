@@ -1,13 +1,15 @@
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use url::Url;
 
 const MIN_AUDIO_BYTES: u64 = 8192;
 const MAX_PLAYLIST_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_TOTAL_HLS_BYTES: u64 = 128 * 1024 * 1024;
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
 fn build_agent(proxy: Option<&str>) -> Result<ureq::Agent, String> {
@@ -144,10 +146,10 @@ fn download_hls_to_cache(
         && let Some(rel) = select_hls_variant(&m3u8_text)
     {
         let variant_url = join_url(url, &rel)?;
-        if let Ok(var_bytes) = fetch_bytes(agent, &variant_url, MAX_PLAYLIST_BYTES) {
-            m3u8_text = String::from_utf8_lossy(&var_bytes).into_owned();
-            active_url = variant_url;
-        }
+        let var_bytes = fetch_bytes(agent, &variant_url, MAX_PLAYLIST_BYTES)
+            .map_err(|e| format!("Не удалось загрузить вариант HLS {variant_url}: {e}"))?;
+        m3u8_text = String::from_utf8_lossy(&var_bytes).into_owned();
+        active_url = variant_url;
     }
 
     let segments = parse_hls_segments(&active_url, &m3u8_text)?;
@@ -155,11 +157,53 @@ fn download_hls_to_cache(
         return Err("HLS плейлист не содержит сегментов".to_string());
     }
 
+    struct HlsStreamWriter {
+        writer: BufWriter<File>,
+        pending: BTreeMap<usize, Vec<u8>>,
+        next_write: usize,
+        total_bytes: u64,
+        header: Vec<u8>,
+        write_err: Option<String>,
+    }
+
+    impl HlsStreamWriter {
+        fn push_and_flush(&mut self, idx: usize, bytes: Vec<u8>) -> Result<(), String> {
+            if let Some(err) = &self.write_err {
+                return Err(err.clone());
+            }
+            self.pending.insert(idx, bytes);
+            while let Some(chunk) = self.pending.remove(&self.next_write) {
+                if self.header.len() < 256 {
+                    let need = 256 - self.header.len();
+                    self.header.extend_from_slice(&chunk[..chunk.len().min(need)]);
+                }
+                if let Err(e) = self.writer.write_all(&chunk) {
+                    let msg = format!("Ошибка записи сегмента: {e}");
+                    self.write_err = Some(msg.clone());
+                    return Err(msg);
+                }
+                self.total_bytes += chunk.len() as u64;
+                self.next_write += 1;
+            }
+            Ok(())
+        }
+    }
+
+    let file = File::create(tmp).map_err(|e| format!("Не удалось создать файл: {e}"))?;
+    let stream_state = Mutex::new(HlsStreamWriter {
+        writer: BufWriter::with_capacity(64 * 1024, file),
+        pending: BTreeMap::new(),
+        next_write: 0,
+        total_bytes: 0,
+        header: Vec::with_capacity(256),
+        write_err: None,
+    });
+
     let count = segments.len();
     let workers = count.clamp(1, 6);
     let next_idx = AtomicUsize::new(0);
     let aborted = AtomicBool::new(false);
-    let slots: Vec<Mutex<Option<Vec<u8>>>> = (0..count).map(|_| Mutex::new(None)).collect();
+    let total_downloaded = AtomicU64::new(0);
 
     std::thread::scope(|s| {
         for _ in 0..workers {
@@ -184,8 +228,19 @@ fn download_hls_to_cache(
                 }
                 match fetched {
                     Some(bytes) => {
-                        if let Ok(mut guard) = slots[idx].lock() {
-                            *guard = Some(bytes);
+                        let new_total = total_downloaded.fetch_add(bytes.len() as u64, Ordering::Relaxed) + bytes.len() as u64;
+                        if new_total > MAX_TOTAL_HLS_BYTES {
+                            aborted.store(true, Ordering::Relaxed);
+                            return;
+                        }
+                        if let Ok(mut guard) = stream_state.lock() {
+                            if guard.push_and_flush(idx, bytes).is_err() {
+                                aborted.store(true, Ordering::Relaxed);
+                                return;
+                            }
+                        } else {
+                            aborted.store(true, Ordering::Relaxed);
+                            return;
                         }
                     }
                     None => {
@@ -197,37 +252,45 @@ fn download_hls_to_cache(
         }
     });
 
+    let mut state = match stream_state.into_inner() {
+        Ok(s) => s,
+        Err(_) => {
+            let _ = fs::remove_file(tmp);
+            return Err("Ошибка потоковой записи HLS".to_string());
+        }
+    };
+
     if aborted.load(Ordering::Relaxed) {
-        return Err("Не удалось скачать все сегменты HLS".to_string());
+        let err_msg = state
+            .write_err
+            .take()
+            .unwrap_or_else(|| {
+                if total_downloaded.load(Ordering::Relaxed) > MAX_TOTAL_HLS_BYTES {
+                    "Превышен лимит размера HLS-потока".to_string()
+                } else {
+                    "Не удалось скачать все сегменты HLS".to_string()
+                }
+            });
+        drop(state);
+        let _ = fs::remove_file(tmp);
+        return Err(err_msg);
     }
 
-    let file = File::create(tmp).map_err(|e| format!("Не удалось создать файл: {e}"))?;
-    let mut writer = BufWriter::with_capacity(64 * 1024, file);
-    let mut total_bytes: u64 = 0;
-    let mut header = Vec::with_capacity(256);
-
-    for slot in &slots {
-        let Some(data) = slot.lock().ok().and_then(|mut g| g.take()) else {
-            drop(writer);
-            let _ = fs::remove_file(tmp);
-            return Err("Отсутствует сегмент HLS".to_string());
-        };
-        if header.len() < 256 {
-            let need = 256 - header.len();
-            header.extend_from_slice(&data[..data.len().min(need)]);
-        }
-        if let Err(e) = writer.write_all(&data) {
-            drop(writer);
-            let _ = fs::remove_file(tmp);
-            return Err(format!("Ошибка записи сегмента: {e}"));
-        }
-        total_bytes += data.len() as u64;
+    if state.next_write != count {
+        drop(state);
+        let _ = fs::remove_file(tmp);
+        return Err("Отсутствует сегмент HLS".to_string());
     }
-    if let Err(e) = writer.flush() {
-        drop(writer);
+
+    if let Err(e) = state.writer.flush() {
+        drop(state);
         let _ = fs::remove_file(tmp);
         return Err(format!("Ошибка сброса буфера: {e}"));
     }
+
+    let total_bytes = state.total_bytes;
+    let header = state.header;
+    drop(state.writer);
 
     if total_bytes < MIN_AUDIO_BYTES {
         let _ = fs::remove_file(tmp);

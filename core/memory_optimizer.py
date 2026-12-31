@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ctypes
 import gc
 import logging
 import sys
@@ -26,45 +25,13 @@ def _clear_pixmap_cache() -> None:
 
 
 def trim_process_memory() -> bool:
-    """Release Python garbage, Qt pixmap cache, and Windows working set pages."""
+    """Release Python garbage and Qt pixmap cache without forcing hard page faults."""
     gc.collect()
     _clear_pixmap_cache()
-
-    if sys.platform != "win32":
-        return True
-
-    ok = False
-    try:
-        kernel32 = ctypes.windll.kernel32
-        psapi = ctypes.windll.psapi
-
-        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
-        kernel32.SetProcessWorkingSetSize.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_size_t,
-            ctypes.c_size_t,
-        ]
-        kernel32.SetProcessWorkingSetSize.restype = ctypes.c_int
-
-        psapi.EmptyWorkingSet.argtypes = [ctypes.c_void_p]
-        psapi.EmptyWorkingSet.restype = ctypes.c_int
-
-        handle = kernel32.GetCurrentProcess()
-        # (SIZE_T)(-1) tells Windows to trim the working set as much as possible.
-        max_size = ctypes.c_size_t(-1).value
-        ws_ok = bool(kernel32.SetProcessWorkingSetSize(handle, max_size, max_size))
-        empty_ok = bool(psapi.EmptyWorkingSet(handle))
-        ok = ws_ok or empty_ok
-    except Exception as exc:
-        logger.debug("Working set trim failed: %s", exc)
-        return False
-
-    return ok
+    return True
 
 
 def _default_autostart_exe() -> str:
-    if getattr(sys, "frozen", False):
-        return str(Path(sys.executable).resolve())
     return str(Path(sys.executable).resolve())
 
 
@@ -72,7 +39,7 @@ def set_windows_autostart(
     enabled: bool,
     minimized: bool = True,
     exe_path: str | None = None,
-    key_name: str = "SeventeethCAT",
+    key_name: str = "SeventeenthCAT",
 ) -> bool:
     """Enable or disable HKCU Run registry autostart entry on Windows."""
     if sys.platform != "win32":
@@ -87,6 +54,12 @@ def set_windows_autostart(
             0,
             winreg.KEY_SET_VALUE,
         ) as key:
+            # Clean up legacy misspelled entry if present.
+            if key_name == "SeventeenthCAT":
+                try:
+                    winreg.DeleteValue(key, "SeventeethCAT")
+                except FileNotFoundError:
+                    pass
             if enabled:
                 target = str(Path(exe_path).resolve()) if exe_path else _default_autostart_exe()
                 cmd = f'"{target}" --minimized' if minimized else f'"{target}"'
@@ -102,13 +75,14 @@ def set_windows_autostart(
         return False
 
 
-def is_windows_autostart_enabled(key_name: str = "SeventeethCAT") -> bool:
+def is_windows_autostart_enabled(key_name: str = "SeventeenthCAT") -> bool:
     """Return True if the HKCU Run autostart value exists and is non-empty."""
     if sys.platform != "win32":
         return False
 
     import winreg
 
+    keys_to_check = (key_name, "SeventeethCAT") if key_name == "SeventeenthCAT" else (key_name,)
     try:
         with winreg.OpenKey(
             winreg.HKEY_CURRENT_USER,
@@ -116,60 +90,13 @@ def is_windows_autostart_enabled(key_name: str = "SeventeethCAT") -> bool:
             0,
             winreg.KEY_QUERY_VALUE,
         ) as key:
-            value, _reg_type = winreg.QueryValueEx(key, key_name)
-            return bool(str(value or "").strip())
-    except FileNotFoundError:
-        return False
+            for candidate in keys_to_check:
+                try:
+                    value, _reg_type = winreg.QueryValueEx(key, candidate)
+                    if str(value or "").strip():
+                        return True
+                except FileNotFoundError:
+                    continue
+            return False
     except OSError:
         return False
-
-
-def _windows_rss_mb() -> float:
-    class _ProcessMemoryCounters(ctypes.Structure):
-        _fields_ = [
-            ("cb", ctypes.c_ulong),
-            ("PageFaultCount", ctypes.c_ulong),
-            ("PeakWorkingSetSize", ctypes.c_size_t),
-            ("WorkingSetSize", ctypes.c_size_t),
-            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-            ("QuotaPagedPoolUsage", ctypes.c_size_t),
-            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-            ("PagefileUsage", ctypes.c_size_t),
-            ("PeakPagefileUsage", ctypes.c_size_t),
-        ]
-
-    kernel32 = ctypes.windll.kernel32
-    psapi = ctypes.windll.psapi
-    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
-    psapi.GetProcessMemoryInfo.argtypes = [
-        ctypes.c_void_p,
-        ctypes.POINTER(_ProcessMemoryCounters),
-        ctypes.c_ulong,
-    ]
-    psapi.GetProcessMemoryInfo.restype = ctypes.c_int
-
-    counters = _ProcessMemoryCounters()
-    counters.cb = ctypes.sizeof(_ProcessMemoryCounters)
-    handle = kernel32.GetCurrentProcess()
-    if psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
-        return counters.WorkingSetSize / (1024.0 * 1024.0)
-    return 0.0
-
-
-def get_process_memory_mb() -> float:
-    """Return current process resident memory usage in MiB."""
-    try:
-        import psutil
-
-        return float(psutil.Process().memory_info().rss) / (1024.0 * 1024.0)
-    except Exception:
-        pass
-
-    if sys.platform == "win32":
-        try:
-            return _windows_rss_mb()
-        except Exception:
-            pass
-
-    return 0.0

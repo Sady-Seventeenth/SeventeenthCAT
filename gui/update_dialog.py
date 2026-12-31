@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import QObject, QUrl, Qt, pyqtSignal
+from PyQt6.QtCore import QObject, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
     QDialog,
@@ -65,8 +65,8 @@ class UpdateDialog(QDialog):
         self._signals.cancelled.connect(self._on_download_cancelled)
 
         self.setWindowTitle("Доступно обновление")
-        self.setMinimumSize(520, 420)
-        self.resize(560, 460)
+        self.setMinimumSize(580, 440)
+        self.resize(590, 470)
 
         self._build_ui()
 

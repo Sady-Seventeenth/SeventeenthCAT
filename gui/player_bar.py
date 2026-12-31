@@ -1,11 +1,8 @@
 import time
 
 from PyQt6.QtCore import Qt, QPoint, QPointF, QRectF, QTimer, pyqtSignal, QEvent
-from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen, QLinearGradient, QCursor
-from PyQt6.QtWidgets import (
-    QApplication, QWidget, QFrame, QHBoxLayout, QVBoxLayout, QGridLayout,
-    QLabel, QSizePolicy, QToolTip, QSlider, QStyle,
-)
+from PyQt6.QtGui import QColor, QPainter, QPainterPath, QLinearGradient, QCursor
+from PyQt6.QtWidgets import QApplication, QWidget, QFrame, QHBoxLayout, QVBoxLayout, QGridLayout, QLabel, QSizePolicy, QToolTip, QStyle
 
 from core.config import load_config
 from core.stats_manager import StatsManager
@@ -530,7 +527,8 @@ class PlayerBar(QFrame):
         current = self.audio_player.get_volume()
         new_vol = max(0, min(100, current + step))
         self.audio_player.set_volume(new_vol)
-        self._sync_volume(new_vol)
+        if self.vol_slider.value() != new_vol:
+            self._sync_volume(new_vol)
         self._show_volume_popup(new_vol, global_pos=global_pos)
 
     def eventFilter(self, watched, event):
@@ -580,8 +578,8 @@ class PlayerBar(QFrame):
         self.cover_widget.load_url(track.cover_url if track else "")
         self.btn_like.setEnabled(track is not None)
         self.badge_label.setVisible(track is not None)
-        self.badge_label.setText({"yandex": "ЯМ", "soundcloud": "SC", "local": "ФАЙЛ"}.get(track.source, "") if track else "")
-        self.badge_label.setToolTip("")
+        self.badge_label.setText({"yandex": "ЯМ", "soundcloud": "СК", "local": "ФАЙЛ"}.get(track.source, "") if track else "")
+        self.badge_label.setToolTip({"yandex": "Яндекс Музыка", "soundcloud": "SoundCloud", "local": "Локальный файл"}.get(track.source, "") if track else "")
         self._refresh_like()
         self._on_position_changed(0)
         self._on_duration_changed(0)
@@ -613,7 +611,7 @@ class PlayerBar(QFrame):
             self._position_time_display()
 
     def _update_play_button(self, *args):
-        playing = self.audio_player.is_playing or (self.audio_player.is_loading and self.audio_player._want_play)
+        playing = self.audio_player.is_playing or (self.audio_player.is_loading and self.audio_player.wants_play)
         self.btn_play.setIcon(render_pause_icon(size=20) if playing else render_play_icon(size=20))
         self.btn_play.setToolTip("Пауза (Пробел)" if playing else "Воспроизведение (Пробел)")
 
@@ -625,17 +623,18 @@ class PlayerBar(QFrame):
         self._update_play_button()
 
     def _on_fallback_triggered(self, message):
-        if "Яндекс" in message or "YM" in message:
-            self.badge_label.setText("YM РЕЗЕРВ")
+        msg_l = str(message or "").strip().lower()
+        if msg_l.startswith(("яндекс", "ym", "ям")) or "резерв: яндекс" in msg_l or "из яндекс" in msg_l:
+            self.badge_label.setText("ЯМ РЕЗЕРВ")
         else:
-            self.badge_label.setText("SC РЕЗЕРВ")
+            self.badge_label.setText("СК РЕЗЕРВ")
         self.badge_label.setToolTip(message)
         self.badge_label.show()
 
     def set_lyrics_active(self, active):
         self.is_lyrics_active = bool(active)
         self.btn_lyrics.setChecked(active)
-        self.btn_lyrics.setIcon(render_lyrics_booklet_icon(active=active, active_color=self._colors["accent_1"], size=18))
+        self.btn_lyrics.setIcon(render_lyrics_booklet_icon(active=active, active_color=self._colors["accent_1"], size=18, bg_color=self._colors.get("bg_panel", "#13151B")))
 
     def set_queue_active(self, active):
         self.is_queue_active = bool(active)
