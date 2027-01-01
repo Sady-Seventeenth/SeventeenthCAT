@@ -1067,6 +1067,7 @@ class MainWindow(QMainWindow):
             self.audio_player.set_background_mode(False)
         if hasattr(self, "wave_view"):
             self.wave_view.set_window_active(True)
+        self._restore_active_page_visuals()
         if hasattr(self, "_theme_timer"):
             self._update_theme_monitoring()
 
@@ -1082,6 +1083,7 @@ class MainWindow(QMainWindow):
                 else:
                     self._bg_trim_timer.stop()
                     self.audio_player.set_background_mode(False)
+                    self._restore_active_page_visuals()
                     self._update_theme_monitoring()
             self.title_bar.btn_maximize.set_maximized(self.isMaximized())
             self._position_resize_handles()
@@ -1093,6 +1095,12 @@ class MainWindow(QMainWindow):
                     and not self._restoring_window and not self._closed):
                 self.setWindowOpacity(0.0)
                 QTimer.singleShot(0, self._animate_restored_window)
+
+    def _restore_active_page_visuals(self):
+        if hasattr(self, "stack"):
+            current = self.stack.currentWidget()
+            if current is not None and hasattr(current, "restore_visual_caches"):
+                current.restore_visual_caches()
 
     def _enter_background_mode(self):
         if self._closed or (self.isVisible() and not self.isMinimized()):
@@ -1109,12 +1117,18 @@ class MainWindow(QMainWindow):
         clear_doodles_cache()
         if hasattr(self, "sidebar"):
             self.sidebar.clear_cache()
+        if hasattr(self, "content_cat_watermark") and hasattr(self.content_cat_watermark, "release_visual_caches"):
+            self.content_cat_watermark.release_visual_caches()
+        for page_key in ("search", "artist"):
+            page = self._created_pages.get(page_key)
+            if page is not None and hasattr(page, "release_visual_caches"):
+                page.release_visual_caches()
         if hasattr(self, "main_container"):
             self.main_container._bg_cache = None
             self.main_container._header_strip_cache = None
         if hasattr(self, "cover_loader"):
-            self.cover_loader.trim_memory_cache(keep=12)
-        trim_process_memory()
+            self.cover_loader.trim_memory_cache(keep=0)
+        trim_process_memory(trim_working_set=True)
 
     def _stop_window_animations(self):
         self._minimize_pending = False

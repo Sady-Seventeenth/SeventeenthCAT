@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import gc
 import logging
 import sys
@@ -24,11 +25,35 @@ def _clear_pixmap_cache() -> None:
         pass
 
 
-def trim_process_memory() -> bool:
-    """Release Python garbage and Qt pixmap cache without forcing hard page faults."""
+def trim_process_memory(trim_working_set: bool = True) -> bool:
+    """Release Python garbage, Qt pixmap cache, and optionally trim Windows working set."""
     gc.collect()
     _clear_pixmap_cache()
-    return True
+    if not trim_working_set or sys.platform != "win32":
+        return True
+
+    try:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel32.SetProcessWorkingSetSize.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_size_t,
+        ]
+        kernel32.SetProcessWorkingSetSize.restype = ctypes.c_int
+
+        handle = kernel32.GetCurrentProcess()
+        max_size = ctypes.c_size_t(-1).value
+        if kernel32.SetProcessWorkingSetSize(handle, max_size, max_size):
+            return True
+
+        psapi = ctypes.windll.psapi
+        psapi.EmptyWorkingSet.argtypes = [ctypes.c_void_p]
+        psapi.EmptyWorkingSet.restype = ctypes.c_int
+        return bool(psapi.EmptyWorkingSet(handle))
+    except Exception as exc:
+        logger.debug("Working set trim failed: %s", exc)
+        return False
 
 
 def _default_autostart_exe() -> str:

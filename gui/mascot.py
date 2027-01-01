@@ -441,8 +441,7 @@ class CatMascotWidget(QWidget):
         self.setMinimumSize(0, 0)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
-        # Legacy vector metadata kept intact for callers & regression tests.
-        self.art = drawing_paths()
+        # Legacy vector metadata kept intact lazily for callers & regression tests.
         self.top_padding = max(0, int(top_padding))
         self.head_rotation = float(head_rotation)
 
@@ -569,10 +568,22 @@ class CatMascotWidget(QWidget):
         self._frame_cache = None
         self._frame_dirty = True
 
+    @property
+    def art(self):
+        return drawing_paths()
+
+    def _ensure_pack(self):
+        if self._pack is None:
+            self._pack = _load_pixel_cat_pack()
+        return self._pack
+
     def release_visual_caches(self):
-        """Drop cached offscreen mascot frame pixmap to reduce idle RAM."""
+        """Drop cached offscreen mascot frame and sprite pack to reduce idle RAM."""
         self._frame_cache = None
         self._frame_dirty = True
+        self._pack = None
+        _load_pixel_cat_pack.cache_clear()
+        drawing_paths.cache_clear()
 
     @property
     def current_state(self) -> str:
@@ -1258,7 +1269,7 @@ class CatMascotWidget(QWidget):
                 painter.fillRect(int(round(pt.x())), int(round(pt.y())), 2, 2, color)
 
     def _paint_particles(self, painter):
-        fx = self._pack["fx"]
+        fx = self._ensure_pack()["fx"]
         for p in self._particles:
             life_u = p["age"] / max(0.01, p["life"])
             alpha = 1.0 - max(0.0, (life_u - 0.65) / 0.35)
@@ -1376,11 +1387,12 @@ class CatMascotWidget(QWidget):
         painter.save()
         painter.setTransform(self.art_transform())
 
-        layers = self._pack["layers"]
-        expressions = self._pack["expressions"]
-        like_fish = self._pack["like_fish"]
-        eggs = self._pack["easter_eggs"]
-        over_rim = self._pack.get("over_rim") or {}
+        pack = self._ensure_pack()
+        layers = pack["layers"]
+        expressions = pack["expressions"]
+        like_fish = pack["like_fish"]
+        eggs = pack["easter_eggs"]
+        over_rim = pack.get("over_rim") or {}
         state = self.current_state
         base_state = (
             ("rock" if self.dance_drive >= _ROCK_DRIVE_THRESHOLD else "chill")
@@ -1685,8 +1697,8 @@ class DoodleWidget(QWidget):
             raise ValueError(f"Unknown corner-cat variant: {variant}")
         self.variant = variant
         filename, self._opacity = self.ASSETS[variant]
-        source = _resolve_assets_root() / filename
-        self._pixmap = QPixmap(str(source))
+        self._source_path = _resolve_assets_root() / filename
+        self._pixmap = QPixmap(str(self._source_path))
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAccessibleName(
@@ -1694,25 +1706,36 @@ class DoodleWidget(QWidget):
             if variant == "sidebar" else
             "Большой кот в правом нижнем углу из исходного макета"
         )
-        natural_width = self._pixmap.width() if not self._pixmap.isNull() else (110 if variant == "sidebar" else 289)
+        if self._pixmap.isNull():
+            self._aspect_ratio = 105 / 110 if variant == "sidebar" else 125 / 289
+            natural_width = 110 if variant == "sidebar" else 289
+        else:
+            self._aspect_ratio = self._pixmap.height() / max(1, self._pixmap.width())
+            natural_width = self._pixmap.width()
         self.set_display_width(natural_width)
+
+    def _ensure_pixmap(self):
+        if self._pixmap is None:
+            self._pixmap = QPixmap(str(self._source_path))
+        return self._pixmap
+
+    def release_visual_caches(self):
+        """Drop decoded corner-cat pixmap when window is hidden/minimized."""
+        self._pixmap = None
 
     def set_display_width(self, width):
         width = max(1, int(width))
-        if self._pixmap.isNull():
-            ratio = 105 / 110 if self.variant == "sidebar" else 125 / 289
-        else:
-            ratio = self._pixmap.height() / max(1, self._pixmap.width())
-        height = max(1, round(width * ratio))
+        height = max(1, round(width * self._aspect_ratio))
         if self.size().width() != width or self.size().height() != height:
             self.setFixedSize(width, height)
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
-        if not self._pixmap.isNull():
+        pm = self._ensure_pixmap()
+        if not pm.isNull():
             painter.setOpacity(self._opacity)
-            painter.drawPixmap(QRectF(self.rect()), self._pixmap, QRectF(self._pixmap.rect()))
+            painter.drawPixmap(QRectF(self.rect()), pm, QRectF(pm.rect()))
         painter.end()
 
 

@@ -9,11 +9,20 @@ import logging
 import math
 import time
 
-import numpy as np
 from PyQt6.QtCore import QObject, QTimer, QByteArray, Qt, pyqtSignal
 from PyQt6.QtMultimedia import QAudio, QAudioBuffer, QAudioFormat, QAudioSink, QMediaDevices
 
 logger = logging.getLogger(__name__)
+
+_np = None
+
+
+def _get_np():
+    global _np
+    if _np is None:
+        import numpy as np
+        _np = np
+    return _np
 
 
 EQ_FREQUENCIES = (31.25, 62.5, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
@@ -88,6 +97,7 @@ class EqualizerDSP:
             self._transforms.clear()
 
     def _make_kernel(self, sample_rate):
+        np = _get_np()
         # Evaluate real peaking-EQ curves, then window their symmetric impulse.
         # A 1025-tap kernel cuts fallback latency from ~43 ms to ~10.6 ms at 48 kHz.
         size = 16384
@@ -112,6 +122,7 @@ class EqualizerDSP:
         return impulse[size // 2 - half:size // 2 + half + 1] * np.kaiser(self.TAPS, 5.0)
 
     def process(self, samples, sample_rate, channels):
+        np = _get_np()
         flat = np.asarray(samples, dtype=np.float32).ravel()
         channels = max(1, int(channels))
         if channels > 1 and len(flat) % channels:
@@ -150,6 +161,7 @@ class EqualizerDSP:
 
 
 def _decode(buffer):
+    np = _get_np()
     fmt = buffer.format()
     formats = {
         QAudioFormat.SampleFormat.UInt8: (np.uint8, 128.0),
@@ -165,6 +177,7 @@ def _decode(buffer):
 
 
 def _encode(samples, fmt):
+    np = _get_np()
     samples = np.clip(samples, -1, 1)
     if fmt.sampleFormat() == QAudioFormat.SampleFormat.Float:
         return samples.astype(np.float32).tobytes()
@@ -361,6 +374,7 @@ class EqualizerOutput(QObject):
         """Flush the short FIR tail before advancing a normally finished track."""
         if not self._sink or self._failed or self._suspended or not self.settings["enabled"]:
             return 0
+        np = _get_np()
         fmt = self._sink.format()
         tail = self.dsp.process(np.zeros((self.dsp.TAPS - 1, fmt.channelCount()), dtype=np.float32),
                                 fmt.sampleRate(), fmt.channelCount())

@@ -211,6 +211,10 @@ class SettingsView(QWidget):
         behavior.addWidget(self.chk_autostart_windows)
         self.chk_aggressive_bg_memory = QCheckBox("Агрессивная экономия ОЗУ в фоне")
         self.chk_aggressive_bg_memory.setChecked(self.cfg.get("aggressive_bg_memory", True))
+        self.chk_aggressive_bg_memory.setToolTip(
+            "При сворачивании окна или уходе в трей освобождает графические кэши "
+            "(спрайты, обложки, скрытые списки) и просит Windows сжать рабочий набор ОЗУ (Working Set)."
+        )
         behavior.addWidget(self.chk_aggressive_bg_memory)
         self.chk_cat_animation = QCheckBox("Анимировать кота")
         self.chk_cat_animation.setChecked(self.cfg.get("cat_animation_enabled", True))

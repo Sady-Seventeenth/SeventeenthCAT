@@ -127,6 +127,7 @@ class ArtistView(QWidget):
         self._sc_tracks: List[UnifiedTrack] = []
         self._artist_queue_keys: set = set()
         self._catalog_batches_left = 0
+        self._visuals_released = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -392,6 +393,7 @@ class ArtistView(QWidget):
         if self._closed or generation != self._generation:
             return
         self._task = None
+        self._visuals_released = False
         self._profile = profile
         if profile is None:
             self.status_label.hide()
@@ -549,6 +551,7 @@ class ArtistView(QWidget):
         self._cancel_task("_album_task")
         self._album_generation += 1
         agen = self._album_generation
+        self._visuals_released = False
         self._current_album = album
         self._album_tracks = []
 
@@ -785,6 +788,30 @@ class ArtistView(QWidget):
         self._catalog_generation += 1
         self._catalog_batches_left = 0
         self._cancel_task("_catalog_task")
+
+    def release_visual_caches(self):
+        """Drop rendered album cards and track rows while keeping artist state."""
+        self._clear_albums()
+        self.ym_tracks_list.clear()
+        self.sc_tracks_list.clear()
+        self.album_tracks_list.clear()
+        self._visuals_released = True
+
+    def restore_visual_caches(self):
+        """Rebuild artist page widgets after returning from background mode."""
+        if not getattr(self, "_visuals_released", False):
+            return
+        self._visuals_released = False
+        if self._profile is not None:
+            self._render_albums(list(self._profile.albums or []))
+            self._render_popular_tracks(self._ym_tracks, self._sc_tracks)
+        if self._album_tracks and self.stack.currentWidget() is self.album_page:
+            self._populate_track_list(self.album_tracks_list, self._album_tracks)
+            QTimer.singleShot(0, self.album_tracks_list.sync_item_widget_widths)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.restore_visual_caches()
 
     def shutdown(self):
         self._closed = True

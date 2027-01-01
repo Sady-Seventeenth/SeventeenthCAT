@@ -2,9 +2,18 @@
 
 import time
 
-import numpy as np
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtMultimedia import QAudioFormat
+
+_np = None
+
+
+def _get_np():
+    global _np
+    if _np is None:
+        import numpy as np
+        _np = np
+    return _np
 
 
 class SpectrumAnalyzer(QObject):
@@ -16,6 +25,7 @@ class SpectrumAnalyzer(QObject):
         self._last_frame = 0.0
 
     def analyze_samples(self, samples, sample_rate: int, channels: int = 1):
+        np = _get_np()
         samples = np.asarray(samples, dtype=np.float32)
         if channels > 1:
             samples = samples[:len(samples) // channels * channels].reshape(-1, channels).mean(axis=1)
@@ -42,6 +52,7 @@ class SpectrumAnalyzer(QObject):
         if now - self._last_frame < 1 / 120 or not buffer.isValid():
             return
         self._last_frame = now
+        np = _get_np()
         fmt = buffer.format()
         formats = {
             QAudioFormat.SampleFormat.UInt8: (np.uint8, 128.0),

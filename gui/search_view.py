@@ -363,6 +363,7 @@ class SearchView(QWidget):
         self._pending = set()
         self._errors = {}
         self._closed = False
+        self._visuals_released = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 16, 20, 16)
@@ -459,6 +460,7 @@ class SearchView(QWidget):
         )
 
     def _render_results(self):
+        self._visuals_released = False
         ym_sig = self._tracks_signature(self.ym_tracks)
         if ym_sig != getattr(self, "_rendered_ym_sig", None):
             self._rendered_ym_sig = ym_sig
@@ -509,6 +511,26 @@ class SearchView(QWidget):
         for task in self._tasks:
             self.runner.cancel(task)
         self._tasks.clear()
+
+    def release_visual_caches(self):
+        """Drop rendered search track rows while keeping lightweight metadata."""
+        self.ym_list.clear()
+        self.sc_list.clear()
+        self._rendered_ym_sig = None
+        self._rendered_sc_sig = None
+        self._visuals_released = True
+
+    def restore_visual_caches(self):
+        """Rebuild search rows after returning from background mode."""
+        if not getattr(self, "_visuals_released", False):
+            return
+        self._visuals_released = False
+        if self.ym_tracks or self.sc_tracks:
+            self._render_results()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.restore_visual_caches()
 
     def shutdown(self):
         self._closed = True
