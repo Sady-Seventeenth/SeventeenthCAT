@@ -36,7 +36,7 @@ _LIKE_FISH_HOLD_SEC = 3.50
 _LIKE_FISH_DURATION_SEC = _TRANS_TOTAL_SEC + _LIKE_FISH_HOLD_SEC + _TRANS_TOTAL_SEC  # 4.94s
 _EASTER_DURATIONS = {
     "easter_glitch": 3.6,
-    "easter_dj": _TRANS_TOTAL_SEC + 4.20 + _TRANS_TOTAL_SEC,     # 5.64s
+    "easter_dj": _TRANS_TOTAL_SEC + 7.00 + _TRANS_TOTAL_SEC,     # 8.44s
     "easter_white": _TRANS_TOTAL_SEC + 2.40 + _TRANS_TOTAL_SEC,  # 3.84s
 }
 
@@ -224,6 +224,7 @@ def _load_pixel_cat_pack():
     seqs = manifest.get("sequences") or {}
     like_fish = [_pm(v) for v in (seqs.get("like_fish") or [])]
     easter_eggs = {k: _pm(v) for k, v in (manifest.get("easter_eggs") or {}).items()}
+    dj_layers = {k: _pm(v) for k, v in (manifest.get("dj_layers") or {}).items()}
     fx = {k: _pm(v) for k, v in (manifest.get("fx") or {}).items()}
     box_front_pm = layers.get("box_front", QPixmap())
     rim_y = int(manifest.get("rim_y", 292))
@@ -240,6 +241,7 @@ def _load_pixel_cat_pack():
         "expressions": expressions,
         "like_fish": like_fish,
         "easter_eggs": easter_eggs,
+        "dj_layers": dj_layers,
         "over_rim": over_rim,
         "fx": fx,
     }
@@ -466,8 +468,18 @@ class CatMascotWidget(QWidget):
         self._paw_left_pos = QPointF(float(plp[0]), float(plp[1]))
         prp = manifest.get("paw_right_pos", [386, 270])
         self._paw_right_pos = QPointF(float(prp[0]), float(prp[1]))
-        dj_c = manifest.get("dj_turntable_center", [199, 247])
+        dj_c = manifest.get("dj_turntable_center", [190, 258])
         self._dj_turntable_center = QPointF(float(dj_c[0]), float(dj_c[1]))
+        dj_lc = manifest.get("dj_vinyl_label_center", [194, 257])
+        self._dj_vinyl_label_center = QPointF(float(dj_lc[0]), float(dj_lc[1]))
+        dj_hp = manifest.get("dj_head_pivot", [254, 244])
+        self._dj_head_pivot = QPointF(float(dj_hp[0]), float(dj_hp[1]))
+        dj_tp = manifest.get("dj_tail_pivot", [94, 250])
+        self._dj_tail_pivot = QPointF(float(dj_tp[0]), float(dj_tp[1]))
+        dj_plp = manifest.get("dj_paw_left_pivot", [164, 236])
+        self._dj_paw_left_pivot = QPointF(float(dj_plp[0]), float(dj_plp[1]))
+        dj_prp = manifest.get("dj_paw_right_pivot", [350, 246])
+        self._dj_paw_right_pivot = QPointF(float(dj_prp[0]), float(dj_prp[1]))
         self._dj_led_points = [
             QPointF(float(pt[0]), float(pt[1]))
             for pt in (manifest.get("dj_led_points") or [])
@@ -540,6 +552,23 @@ class CatMascotWidget(QWidget):
         self._fx_spawn_t = 0.0
         self._heart_spawn_t = 0.0
         self._particles = []  # dicts: kind, x, y, vx, vy, age, life, scale, tint
+
+        # Layered DJ easter-egg kinematics & spectrum-driven deck LEDs.
+        self._dj_led_levels = [0.0] * 6
+        self._dj_groove_phase = 0.0
+        self._dj_scratch_phase = 0.0
+        self._dj_vinyl_angle = 0.0
+        self._dj_head_dx = 0.0
+        self._dj_head_dy = 0.0
+        self._dj_head_tilt = 0.0
+        self._dj_head_sy = 1.0
+        self._dj_tail_angle = 0.0
+        self._dj_paw_l_dx = 0.0
+        self._dj_paw_l_dy = 0.0
+        self._dj_paw_l_tilt = 0.0
+        self._dj_paw_r_dx = 0.0
+        self._dj_paw_r_dy = 0.0
+        self._dj_paw_r_tilt = 0.0
 
         self.caption_label = QLabel("МОЯ ВОЛНА", self) if caption else None
         if self.caption_label:
@@ -826,6 +855,20 @@ class CatMascotWidget(QWidget):
         self._bass_target = bass_val
         samples = [max(0.0, min(1.0, float(v))) for v in (bars or [])]
         if samples:
+            n_leds = len(self._dj_led_levels)
+            for idx in range(n_leds):
+                b0 = (idx * len(samples)) // n_leds
+                b1 = max(b0 + 1, ((idx + 1) * len(samples)) // n_leds)
+                band_peak = max(samples[b0:b1]) if b0 < len(samples) else bass_val
+                target = min(1.0, band_peak * 1.15)
+                if target >= self._dj_led_levels[idx]:
+                    self._dj_led_levels[idx] += (target - self._dj_led_levels[idx]) * 0.55
+                else:
+                    self._dj_led_levels[idx] += (target - self._dj_led_levels[idx]) * 0.22
+        else:
+            for idx in range(len(self._dj_led_levels)):
+                self._dj_led_levels[idx] += (bass_val - self._dj_led_levels[idx]) * 0.35
+        if samples:
             low_band = sum(samples[:min(8, len(samples))]) / min(8, len(samples))
             mid_slice = samples[8:26]
             mid = sum(mid_slice) / len(mid_slice) if mid_slice else low_band
@@ -960,11 +1003,33 @@ class CatMascotWidget(QWidget):
                 scale=random.uniform(0.9, 1.25),
             )
         elif (state == "easter_dj"
-              and _TRANS_TOTAL_SEC <= self._easter_t < (self._easter_duration - _TRANS_TOTAL_SEC)
-              and self._fx_spawn_t >= 0.48):
-            self._fx_spawn_t = 0.0
-            side = random.choice((-1, 1))
-            self._spawn_particle("note", 256 + side * 115, 118, side * 14.0, -34.0, 1.5, scale=1.1)
+              and _TRANS_TOTAL_SEC <= self._easter_t < (self._easter_duration - _TRANS_TOTAL_SEC)):
+            dj_drive = self._drive if self.is_playing else 0.22
+            note_interval = 0.24 if dj_drive >= _ROCK_DRIVE_THRESHOLD else (0.38 if self.is_playing else 0.55)
+            if self._fx_spawn_t >= note_interval:
+                self._fx_spawn_t = 0.0
+                side = random.choice((-1, 1))
+                self._spawn_particle(
+                    "note",
+                    256 + side * random.uniform(100, 128),
+                    118 + random.uniform(-12, 16),
+                    side * random.uniform(12.0, 22.0),
+                    random.uniform(-40.0, -28.0),
+                    1.5,
+                    scale=random.uniform(0.95, 1.2),
+                )
+                if self.is_playing and dj_drive >= _ROCK_DRIVE_THRESHOLD and random.random() < 0.65:
+                    tint = random.choice(("#dc243a", "#ff6a2b", "#f3a83b"))
+                    self._spawn_particle(
+                        "spark",
+                        256 + side * random.uniform(96, 140),
+                        196 + random.uniform(-48, 22),
+                        side * random.uniform(22.0, 48.0),
+                        random.uniform(-46.0, -16.0),
+                        random.uniform(0.4, 0.7),
+                        scale=random.uniform(0.9, 1.3),
+                        tint=tint,
+                    )
 
         if self.is_liked and state in ("idle", "chill", "rock"):
             self._heart_spawn_t += elapsed
@@ -1000,6 +1065,10 @@ class CatMascotWidget(QWidget):
         self._drive += (drive_target - self._drive) * (1.0 - math.exp(-elapsed / drive_tau))
         self.dance_drive = self._drive
         self._beat_pulse *= math.exp(-elapsed / 0.14)
+
+        if not self.is_playing:
+            decay = math.exp(-elapsed / 0.22)
+            self._dj_led_levels = [lvl * decay for lvl in self._dj_led_levels]
 
         # Sequence timers.
         if self._like_seq_t >= 0.0:
@@ -1146,8 +1215,73 @@ class CatMascotWidget(QWidget):
             if self._click_bob_t >= 0.24:
                 self._click_bob_t = -1.0
 
+        self._update_dj_kinematics(elapsed, state)
         self._update_particles(elapsed, state)
         self._mark_dirty()
+
+    def _update_dj_kinematics(self, elapsed: float, state: str):
+        if state != "easter_dj":
+            return
+        dur = max(_TRANS_TOTAL_SEC * 2.0 + 0.1, self._easter_duration)
+        active_t = self._easter_t - _TRANS_TOTAL_SEC
+        active_dur = max(0.1, dur - _TRANS_TOTAL_SEC * 2.0)
+        if active_t < 0.0 or active_t > active_dur:
+            self._dj_head_dx = self._dj_head_dy = self._dj_head_tilt = 0.0
+            self._dj_head_sy = 1.0
+            self._dj_tail_angle = 0.0
+            self._dj_paw_l_dx = self._dj_paw_l_dy = self._dj_paw_l_tilt = 0.0
+            self._dj_paw_r_dx = self._dj_paw_r_dy = self._dj_paw_r_tilt = 0.0
+            return
+
+        # Smooth 0.25s envelope so pose enters/exits cleanly from the box transition.
+        fade_in = min(1.0, active_t / 0.25)
+        fade_out = min(1.0, (active_dur - active_t) / 0.25)
+        env = fade_in * fade_out
+
+        if self.is_playing:
+            energy = max(0.32, self._drive)
+            bass = self._bass
+            beat = self._beat_pulse
+        else:
+            energy = 0.26
+            bass = 0.12
+            beat = 0.0
+
+        groove_speed = 2.6 + 5.2 * energy
+        scratch_speed = 3.2 + 7.6 * energy
+        self._dj_groove_phase = (self._dj_groove_phase + elapsed * groove_speed) % (math.tau * 8.0)
+        self._dj_scratch_phase = (self._dj_scratch_phase + elapsed * scratch_speed) % (math.tau * 8.0)
+
+        gp = self._dj_groove_phase
+        sp = self._dj_scratch_phase
+
+        # Head in headphones: rhythmic nod + lateral sway + subtle squash on kick.
+        nod_wave = 0.55 * max(0.0, math.sin(gp * 2.0)) + 0.45 * beat
+        self._dj_head_dy = ((2.0 + 9.0 * energy) * nod_wave - (1.0 + 2.8 * energy) * max(0.0, -math.sin(gp * 2.0))) * env
+        self._dj_head_dx = ((2.0 + 3.4 * energy) * math.sin(gp)) * env
+        self._dj_head_tilt = ((2.8 + 6.4 * energy) * math.sin(gp) + self._head_nod_sign * 2.2 * beat * energy) * env
+        self._dj_head_sy = 1.0 - (0.015 + 0.045 * energy) * (0.65 * beat + 0.35 * bass) * env
+
+        # Fluffy tail swaying behind the console.
+        tail_amp = (5.0 + 11.5 * energy + 3.5 * beat) * env
+        self._dj_tail_angle = math.sin(gp * 1.15 - 0.5) * tail_amp
+
+        # Left paw scratching the vinyl back & forth with double-flick accent on beats.
+        scratch_wave = 0.72 * math.sin(sp) + 0.28 * math.sin(sp * 2.0 + 0.35)
+        self._dj_paw_l_dx = ((3.8 + 7.5 * energy) * scratch_wave) * env
+        self._dj_paw_l_dy = (-(1.2 + 1.8 * energy) * abs(math.cos(sp)) + 1.2 * beat) * env
+        self._dj_paw_l_tilt = ((2.0 + 4.5 * energy) * scratch_wave) * env
+
+        # Vinyl spins steadily forward, subtly tugging backward during active scratches.
+        spin_rate = 2.8 + 4.2 * energy
+        scratch_delta = math.cos(sp) * (0.8 + 2.8 * energy) * env
+        self._dj_vinyl_angle = (self._dj_vinyl_angle + elapsed * (spin_rate + scratch_delta)) % math.tau
+
+        # Right paw tapping mixer faders in counter-phase.
+        tap_wave = math.sin(gp * 2.0 + math.pi * 0.65)
+        self._dj_paw_r_dx = ((1.8 + 3.6 * energy) * math.sin(gp + 0.8)) * env
+        self._dj_paw_r_dy = (-(1.6 + 2.8 * energy) * max(0.0, tap_wave) + 1.6 * beat * energy) * env
+        self._dj_paw_r_tilt = ((1.5 + 3.0 * energy) * math.cos(gp * 2.0)) * env
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1246,27 +1380,108 @@ class CatMascotWidget(QWidget):
             idx += 1
 
     def _paint_easter_dj_overlays(self, painter):
-        """Live subtle pixel overlays on intact stationary DJ sprite."""
+        """Live pixel turntable glints and spectrum-reactive console LEDs."""
         t = self._easter_t
-        # Rotating 2px pale-grey/white vinyl shine pixel orbiting turntable center.
+        angle = self._dj_vinyl_angle if self._dj_vinyl_angle else (t * 4.5)
         cx = self._dj_turntable_center.x()
         cy = self._dj_turntable_center.y()
-        angle = t * 5.2
-        sx = int(round(cx + math.cos(angle) * 18.0))
-        sy = int(round(cy + math.sin(angle) * 5.0))
-        painter.fillRect(sx, sy, 2, 2, QColor("#e8e4dc"))
-        # Subtle counter glint opposite side.
-        sx2 = int(round(cx - math.cos(angle) * 14.0))
-        sy2 = int(round(cy - math.sin(angle) * 4.0))
-        painter.fillRect(sx2, sy2, 2, 2, QColor(200, 198, 190, 145))
 
-        # Subtle flickering crimson/amber 2px LEDs at measured deck positions.
+        # Outer & inner vinyl groove glints (drawn beneath the scratching paw).
+        glint_specs = (
+            (58.0, 12.0, angle, QColor("#e8e4dc")),
+            (36.0, 8.0, angle + math.pi * 0.88, QColor(205, 202, 194, 175)),
+        )
+        for rx, ry, ang, col in glint_specs:
+            sx = int(round(cx + math.cos(ang) * rx))
+            sy = int(round(cy + math.sin(ang) * ry))
+            painter.fillRect(sx, sy, 3, 2, col)
+
+        # Tiny bright marker rotating on the red vinyl label so scratching is visibly clear.
+        lcx = self._dj_vinyl_label_center.x()
+        lcy = self._dj_vinyl_label_center.y()
+        lx = int(round(lcx + math.cos(angle) * 20.0))
+        ly = int(round(lcy + math.sin(angle) * 3.5))
+        painter.fillRect(lx, ly, 2, 2, QColor(255, 224, 214, 220))
+
+        # 6 console LEDs driven by real spectrum bands when playing (gentle wave on pause).
         for idx, pt in enumerate(self._dj_led_points):
-            wave = math.sin(t * (7.0 + idx * 1.9) + idx * 1.4)
-            if wave > -0.15:
-                color = QColor("#e02438") if idx % 2 == 0 else QColor("#f2a23c")
-                color.setAlpha(int(140 + 115 * max(0.0, wave)))
-                painter.fillRect(int(round(pt.x())), int(round(pt.y())), 2, 2, color)
+            if self.is_playing:
+                level = self._dj_led_levels[idx] if idx < len(self._dj_led_levels) else self._bass
+                level = min(1.0, level + 0.25 * self._beat_pulse)
+                if level <= 0.08:
+                    continue
+                if level > 0.72:
+                    color = QColor("#ff3a4f")
+                elif level > 0.42:
+                    color = QColor("#f2a23c")
+                else:
+                    color = QColor("#c82236")
+                color.setAlpha(int(120 + 135 * level))
+                size = 3 if level > 0.78 else 2
+                painter.fillRect(int(round(pt.x())), int(round(pt.y())), size, size, color)
+            else:
+                wave = math.sin(t * (3.6 + idx * 0.7) + idx * 1.1)
+                if wave > -0.25:
+                    color = QColor("#d92a3e") if idx % 2 == 0 else QColor("#e89b38")
+                    color.setAlpha(int(95 + 115 * max(0.0, wave)))
+                    painter.fillRect(int(round(pt.x())), int(round(pt.y())), 2, 2, color)
+
+    def _paint_easter_dj_rig(self, painter, dj_layers: dict):
+        """Render the 5-layer animated DJ cat with a 100% stationary deck and box."""
+        tail_pm = dj_layers["tail"]
+        head_pm = dj_layers["head"]
+        deck_pm = dj_layers["deck_box"]
+        paw_l_pm = dj_layers["paw_left"]
+        paw_r_pm = dj_layers["paw_right"]
+
+        # 1. Tail behind the console (clipped cleanly at y <= 268).
+        painter.save()
+        painter.setClipRect(QRectF(-40, -40, self._canvas_w + 80, 308))
+        self._draw_full_sprite(painter, tail_pm, tilt=self._dj_tail_angle, pivot=self._dj_tail_pivot)
+        painter.restore()
+
+        # 2. Head + headphones + shoulders behind the console (clipped cleanly at y <= 274).
+        sy = max(0.92, min(1.04, self._dj_head_sy))
+        sx = 1.0 / math.sqrt(sy) if sy > 0.0 else 1.0
+        painter.save()
+        painter.setClipRect(QRectF(-40, -40, self._canvas_w + 80, 314))
+        self._draw_full_sprite(
+            painter,
+            head_pm,
+            dx=self._dj_head_dx,
+            dy=self._dj_head_dy,
+            tilt=self._dj_head_tilt,
+            sx=sx,
+            sy=sy,
+            pivot=self._dj_head_pivot,
+        )
+        painter.restore()
+
+        # 3. Stationary deck + burgundy box (0 px offset always!).
+        painter.drawPixmap(0, 0, deck_pm)
+
+        # 4. Live vinyl glints & spectrum LEDs under the paws.
+        self._paint_easter_dj_overlays(painter)
+
+        # 5. Scratching left paw on top of the vinyl platter.
+        self._draw_full_sprite(
+            painter,
+            paw_l_pm,
+            dx=self._dj_paw_l_dx,
+            dy=self._dj_paw_l_dy,
+            tilt=self._dj_paw_l_tilt,
+            pivot=self._dj_paw_left_pivot,
+        )
+
+        # 6. Tapping right paw on top of the mixer faders.
+        self._draw_full_sprite(
+            painter,
+            paw_r_pm,
+            dx=self._dj_paw_r_dx,
+            dy=self._dj_paw_r_dy,
+            tilt=self._dj_paw_r_tilt,
+            pivot=self._dj_paw_right_pivot,
+        )
 
     def _paint_particles(self, painter):
         fx = self._ensure_pack()["fx"]
@@ -1449,8 +1664,13 @@ class CatMascotWidget(QWidget):
                     eggs["dj"], over_rim.get("dj", QPixmap()), t - (dur - _TRANS_TOTAL_SEC), "exit",
                 )
             else:
-                painter.drawPixmap(0, 0, eggs["dj"])
-                self._paint_easter_dj_overlays(painter)
+                dj_layers = pack.get("dj_layers") or {}
+                required = ("tail", "head", "deck_box", "paw_left", "paw_right")
+                if all(k in dj_layers and not dj_layers[k].isNull() for k in required):
+                    self._paint_easter_dj_rig(painter, dj_layers)
+                else:
+                    painter.drawPixmap(0, 0, eggs["dj"])
+                    self._paint_easter_dj_overlays(painter)
             self._paint_particles(painter)
             painter.restore()
             return

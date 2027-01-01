@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import html
+import json
 import logging
 import os
 import re
@@ -11,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.parse
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +22,7 @@ from typing import Callable, Optional
 import requests
 from packaging.version import InvalidVersion, Version
 
+from .config import CONFIG_DIR
 from .version import APP_VERSION, GITHUB_OWNER, GITHUB_REPO
 
 logger = logging.getLogger(__name__)
@@ -44,6 +48,263 @@ class UpdateInfo:
 
 
 _SHA256_HEX_RE = re.compile(r"\b([0-9a-fA-F]{64})\b")
+_RELEASE_TAG_RE = re.compile(r"/releases/tag/([^/?#]+)")
+_ASSET_HREF_RE = re.compile(r'href="([^"]*/releases/download/[^"]+)"')
+_RELEASE_NOTES_RE = re.compile(
+    r'<div[^>]*class="[^"]*\bmarkdown-body\b[^"]*"[^>]*>(.*?)</div>',
+    re.DOTALL | re.IGNORECASE,
+)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_ETAG_LOCK = threading.Lock()
+_MEMORY_ETAG_CACHE: dict[str, tuple[str, dict]] = {}
+
+
+def _etag_cache_path() -> Path:
+    return CONFIG_DIR / "update_check_cache.json"
+
+
+def _slim_release_payload(payload: dict) -> dict:
+    assets = []
+    for asset in payload.get("assets") or []:
+        if not isinstance(asset, dict):
+            continue
+        assets.append({
+            "name": str(asset.get("name") or ""),
+            "browser_download_url": str(asset.get("browser_download_url") or ""),
+            "size": int(asset.get("size") or 0),
+            "digest": str(asset.get("digest") or ""),
+        })
+    return {
+        "tag_name": str(payload.get("tag_name") or "").strip(),
+        "body": str(payload.get("body") or "").strip(),
+        "html_url": str(payload.get("html_url") or "").strip(),
+        "assets": assets,
+    }
+
+
+def _load_etag_cache(cache_key: str) -> tuple[str, Optional[dict]]:
+    with _ETAG_LOCK:
+        cached = _MEMORY_ETAG_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+    try:
+        path = _etag_cache_path()
+        if not path.is_file():
+            return "", None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("key") == cache_key:
+            etag = str(data.get("etag") or "").strip()
+            payload = data.get("payload")
+            if etag and isinstance(payload, dict):
+                with _ETAG_LOCK:
+                    _MEMORY_ETAG_CACHE[cache_key] = (etag, payload)
+                return etag, payload
+    except Exception as exc:
+        logger.debug("Failed to read update ETag cache: %s", exc)
+    return "", None
+
+
+def _save_etag_cache(cache_key: str, etag: str, payload: dict) -> None:
+    etag = str(etag or "").strip()
+    if not etag or not isinstance(payload, dict):
+        return
+    slim = _slim_release_payload(payload)
+    with _ETAG_LOCK:
+        _MEMORY_ETAG_CACHE[cache_key] = (etag, slim)
+    try:
+        path = _etag_cache_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(
+            json.dumps({"key": cache_key, "etag": etag, "payload": slim}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        os.replace(tmp, path)
+    except Exception as exc:
+        logger.debug("Failed to write update ETag cache: %s", exc)
+
+
+def _format_update_error(exc: Exception, status_code: Optional[int] = None) -> str:
+    msg = str(exc or "").lower()
+    if status_code in (403, 429) or "rate limit" in msg or "403 " in msg or "429 " in msg:
+        return "GitHub временно ограничил запросы с этого IP (превышен лимит). Попробуй чуть позже."
+    if isinstance(exc, (requests.Timeout, requests.ConnectionError)):
+        return "Не удалось подключиться к GitHub. Проверь интернет или настройки прокси."
+    if status_code is not None:
+        return f"Сервер GitHub вернул ошибку HTTP {status_code}. Попробуй позже."
+    return "Не удалось проверить обновления. Попробуй позже."
+
+
+def _build_update_info_from_payload(
+    payload: dict,
+    current_version: str,
+    fallback_html: str,
+) -> UpdateInfo:
+    tag_name = str(payload.get("tag_name") or "").strip()
+    latest_version = _normalize_tag(tag_name) or current_version
+    release_notes = str(payload.get("body") or "").strip()
+    html_url = str(payload.get("html_url") or fallback_html).strip()
+    download_url, asset_name, asset_size, asset_sha256, checksum_url = _select_zip_asset(
+        payload.get("assets") or []
+    )
+
+    try:
+        has_update = Version(latest_version) > Version(_normalize_tag(current_version))
+    except InvalidVersion as exc:
+        logger.warning("Invalid release version tag %r (current %r): %s", tag_name, current_version, exc)
+        return UpdateInfo(
+            has_update=False,
+            current_version=current_version,
+            latest_version=latest_version,
+            release_notes=release_notes,
+            download_url=download_url,
+            asset_name=asset_name,
+            asset_size=asset_size,
+            html_url=html_url,
+            error=f"Invalid version: {exc}",
+            asset_sha256=asset_sha256,
+            checksum_url=checksum_url,
+        )
+
+    return UpdateInfo(
+        has_update=has_update,
+        current_version=current_version,
+        latest_version=latest_version,
+        release_notes=release_notes,
+        download_url=download_url,
+        asset_name=asset_name,
+        asset_size=asset_size,
+        html_url=html_url,
+        error="",
+        asset_sha256=asset_sha256,
+        checksum_url=checksum_url,
+    )
+
+
+def _fetch_web_release_notes(html_url: str, headers: dict[str, str], proxies: Optional[dict[str, str]], timeout: int) -> str:
+    try:
+        resp = requests.get(html_url, headers=headers, proxies=proxies, timeout=min(timeout, 6))
+        resp.raise_for_status()
+        match = _RELEASE_NOTES_RE.search(resp.text)
+        if not match:
+            return ""
+        text = re.sub(r"</?(?:p|li|br|h[1-6]|div|ul|ol|blockquote)[^>]*>", "\n", match.group(1), flags=re.IGNORECASE)
+        text = _HTML_TAG_RE.sub("", text)
+        text = html.unescape(text)
+        lines = [line.strip() for line in text.splitlines()]
+        return "\n".join(line for line in lines if line).strip()[:4000]
+    except Exception:
+        return ""
+
+
+def _check_via_github_web(
+    current_version: str = APP_VERSION,
+    proxy: str = "",
+    timeout: int = 10,
+) -> UpdateInfo:
+    """Fallback update check via github.com HTML endpoints (no 60 req/hr API cap)."""
+    base_url = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}"
+    latest_url = f"{base_url}/releases/latest"
+    fallback_html = f"{base_url}/releases"
+    headers = {"User-Agent": _USER_AGENT}
+    proxies = _build_proxies(proxy)
+
+    resp = requests.get(
+        latest_url,
+        headers=headers,
+        proxies=proxies,
+        timeout=timeout,
+        allow_redirects=False,
+    )
+    location = str(resp.headers.get("Location") or "")
+    tag_match = _RELEASE_TAG_RE.search(location)
+    if not tag_match and resp.status_code == 200:
+        tag_match = _RELEASE_TAG_RE.search(str(resp.url or ""))
+    if not tag_match:
+        resp.raise_for_status()
+        raise RuntimeError("Could not determine latest release tag from GitHub web page")
+
+    tag_name = urllib.parse.unquote(tag_match.group(1)).strip()
+    latest_version = _normalize_tag(tag_name) or current_version
+    html_url = f"{base_url}/releases/tag/{urllib.parse.quote(tag_name, safe='')}"
+
+    try:
+        has_update = Version(latest_version) > Version(_normalize_tag(current_version))
+    except InvalidVersion as exc:
+        return UpdateInfo(
+            has_update=False,
+            current_version=current_version,
+            latest_version=latest_version,
+            release_notes="",
+            download_url="",
+            asset_name="",
+            asset_size=0,
+            html_url=html_url,
+            error=f"Invalid version: {exc}",
+        )
+
+    if not has_update:
+        return UpdateInfo(
+            has_update=False,
+            current_version=current_version,
+            latest_version=latest_version,
+            release_notes="",
+            download_url="",
+            asset_name="",
+            asset_size=0,
+            html_url=html_url,
+            error="",
+        )
+
+    expanded_url = f"{base_url}/releases/expanded_assets/{urllib.parse.quote(tag_name, safe='')}"
+    assets_resp = requests.get(expanded_url, headers=headers, proxies=proxies, timeout=timeout)
+    assets_resp.raise_for_status()
+
+    synthetic_assets: list[dict] = []
+    seen_urls: set[str] = set()
+    for href in _ASSET_HREF_RE.findall(assets_resp.text):
+        full_url = f"https://github.com{href}" if href.startswith("/") else href
+        if full_url in seen_urls:
+            continue
+        seen_urls.add(full_url)
+        asset_name = urllib.parse.unquote(full_url.rsplit("/", 1)[-1]).split("?", 1)[0]
+        synthetic_assets.append({
+            "name": asset_name,
+            "browser_download_url": full_url,
+            "size": 0,
+            "digest": "",
+        })
+
+    download_url, asset_name, asset_size, asset_sha256, checksum_url = _select_zip_asset(synthetic_assets)
+    if download_url:
+        try:
+            head = requests.head(
+                download_url,
+                headers=headers,
+                proxies=proxies,
+                timeout=min(timeout, 5),
+                allow_redirects=True,
+            )
+            cl = int(head.headers.get("Content-Length") or 0)
+            if cl > 0:
+                asset_size = cl
+        except Exception:
+            pass
+
+    release_notes = _fetch_web_release_notes(html_url, headers, proxies, timeout)
+    return UpdateInfo(
+        has_update=True,
+        current_version=current_version,
+        latest_version=latest_version,
+        release_notes=release_notes,
+        download_url=download_url,
+        asset_name=asset_name,
+        asset_size=asset_size,
+        html_url=html_url,
+        error="",
+        asset_sha256=asset_sha256,
+        checksum_url=checksum_url,
+    )
 
 
 def _extract_sha256_digest(value: str) -> str:
@@ -179,14 +440,20 @@ def check_for_update(
     proxy: str = "",
     timeout: int = 10,
 ) -> UpdateInfo:
-    """Query GitHub Releases API for the latest release and compare versions."""
+    """Query GitHub Releases API (with ETag cache) and fall back to web endpoints on rate limits."""
     api_url = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
     fallback_html = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases"
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": _USER_AGENT,
     }
+    etag, cached_payload = _load_etag_cache(api_url)
+    if etag and cached_payload is not None:
+        headers["If-None-Match"] = etag
 
+    api_error: Optional[Exception] = None
+    api_status: Optional[int] = None
+    payload: Optional[dict] = None
     try:
         response = requests.get(
             api_url,
@@ -194,10 +461,29 @@ def check_for_update(
             proxies=_build_proxies(proxy),
             timeout=timeout,
         )
-        response.raise_for_status()
-        payload = response.json()
+        api_status = response.status_code
+        if response.status_code == 304 and cached_payload is not None:
+            payload = cached_payload
+        else:
+            response.raise_for_status()
+            payload = response.json()
+            resp_etag = str(response.headers.get("ETag") or "").strip()
+            if resp_etag and isinstance(payload, dict):
+                _save_etag_cache(api_url, resp_etag, payload)
     except Exception as exc:
-        logger.warning("Update check failed: %s", exc)
+        api_error = exc
+        logger.warning("GitHub API update check failed (%s), trying web fallback", exc)
+
+    if payload is not None:
+        return _build_update_info_from_payload(payload, current_version, fallback_html)
+
+    # Fall back to github.com HTML endpoints (immune to api.github.com 60 req/hr limit).
+    try:
+        return _check_via_github_web(current_version=current_version, proxy=proxy, timeout=timeout)
+    except Exception as web_exc:
+        logger.warning("GitHub web update check fallback failed: %s", web_exc)
+        chosen_exc = api_error if api_error is not None else web_exc
+        chosen_status = api_status if api_error is not None else None
         return UpdateInfo(
             has_update=False,
             current_version=current_version,
@@ -207,48 +493,8 @@ def check_for_update(
             asset_name="",
             asset_size=0,
             html_url=fallback_html,
-            error=str(exc),
+            error=_format_update_error(chosen_exc, status_code=chosen_status),
         )
-
-    tag_name = str(payload.get("tag_name") or "").strip()
-    latest_version = _normalize_tag(tag_name) or current_version
-    release_notes = str(payload.get("body") or "").strip()
-    html_url = str(payload.get("html_url") or fallback_html).strip()
-    download_url, asset_name, asset_size, asset_sha256, checksum_url = _select_zip_asset(
-        payload.get("assets") or []
-    )
-
-    try:
-        has_update = Version(latest_version) > Version(_normalize_tag(current_version))
-    except InvalidVersion as exc:
-        logger.warning("Invalid release version tag %r (current %r): %s", tag_name, current_version, exc)
-        return UpdateInfo(
-            has_update=False,
-            current_version=current_version,
-            latest_version=latest_version,
-            release_notes=release_notes,
-            download_url=download_url,
-            asset_name=asset_name,
-            asset_size=asset_size,
-            html_url=html_url,
-            error=f"Invalid version: {exc}",
-            asset_sha256=asset_sha256,
-            checksum_url=checksum_url,
-        )
-
-    return UpdateInfo(
-        has_update=has_update,
-        current_version=current_version,
-        latest_version=latest_version,
-        release_notes=release_notes,
-        download_url=download_url,
-        asset_name=asset_name,
-        asset_size=asset_size,
-        html_url=html_url,
-        error="",
-        asset_sha256=asset_sha256,
-        checksum_url=checksum_url,
-    )
 
 
 def download_update(

@@ -36,9 +36,29 @@
     386,
     294
   ],
+  "dj_head_pivot": [
+    254,
+    244
+  ],
+  "dj_tail_pivot": [
+    94,
+    250
+  ],
+  "dj_paw_left_pivot": [
+    164,
+    236
+  ],
+  "dj_paw_right_pivot": [
+    350,
+    246
+  ],
   "dj_turntable_center": [
-    188,
-    256
+    190,
+    258
+  ],
+  "dj_vinyl_label_center": [
+    194,
+    257
   ],
   "dj_led_points": [
     [
@@ -94,6 +114,13 @@
     "glitch": "easter_1_glitch.png",
     "dj": "easter_2_dj.png",
     "white": "easter_3_white_cat.png"
+  },
+  "dj_layers": {
+    "tail": "dj_tail.png",
+    "head": "dj_head.png",
+    "deck_box": "dj_deck_box.png",
+    "paw_left": "dj_paw_left.png",
+    "paw_right": "dj_paw_right.png"
   },
   "fx": {
     "heart": "fx_heart.png",
