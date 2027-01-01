@@ -146,22 +146,20 @@ def _scaled_glass_mask(width: int, total_h: int) -> QPixmap | None:
 
 
 def _deep_accent_pair(accent_hex: str) -> tuple[QColor, QColor]:
-    """Keep accents rich and deep — avoid darkening #550000 to near-black or washing into pastel."""
+    """Derive glowing core & bloom colors that honor white, grey, pastel, and deep accents."""
     c = QColor(accent_hex or "#9e1326")
     if not c.isValid():
         c = QColor("#9e1326")
     h, s, v, _ = c.getHsvF()
-    if h < 0:
-        core = QColor("#9e1326")
-        glow = QColor("#660b18")
-        return core, glow
-    # Enforce V >= 0.48 floor on glowing attic lights & equalizer peaks so stock #550000
-    # reads as rich dark burgundy-crimson (#8a0c18-#a81326) instead of near-black.
-    core_v = max(0.56, min(0.76, v * 1.15 if v < 0.48 else v * 0.96))
-    glow_v = max(0.48 if v < 0.48 else 0.36, min(0.54, core_v * 0.72))
-    core = QColor.fromHsvF(h, max(0.76, min(1.0, s * 1.08)), core_v)
-    glow = QColor.fromHsvF(h, max(0.78, min(1.0, s * 1.12)), glow_v)
-    return core, glow
+    if h < 0 or s < 0.04:
+        core_v = max(0.58, min(0.94, v if v >= 0.45 else 0.62))
+        glow_v = max(0.36, min(0.68, core_v * 0.72))
+        return QColor.fromHsvF(0.0, 0.0, core_v), QColor.fromHsvF(0.0, 0.0, glow_v)
+    core_v = max(0.56, min(0.90, v * 1.15 if v < 0.48 else v * 0.96))
+    glow_v = max(0.48 if v < 0.48 else 0.36, min(0.66, core_v * 0.72))
+    core_s = min(1.0, s * 1.06) if s < 0.72 else max(0.74, min(1.0, s * 1.04))
+    glow_s = min(1.0, s * 1.10) if s < 0.72 else max(0.76, min(1.0, s * 1.08))
+    return QColor.fromHsvF(h, core_s, core_v), QColor.fromHsvF(h, glow_s, glow_v)
 
 
 def _compose_attic_pixmap(width: int, height: int, colors: dict) -> QPixmap:
@@ -925,7 +923,7 @@ class HeroBannerWidget(QFrame):
         self.btn_listen = QPushButton("Слушать")
         self.btn_listen.setObjectName("PillPlayButton")
         self.btn_listen.setFixedHeight(36)
-        self.btn_listen.setIcon(render_play_icon(color="#131713", size=18))
+        self.btn_listen.setIcon(render_play_icon(color="#121212", size=18))
         self.btn_listen.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_listen.setAccessibleName("Слушать мою волну")
         self.btn_listen.clicked.connect(self.play_wave_clicked.emit)
@@ -1089,7 +1087,7 @@ class HeroBannerWidget(QFrame):
         height = max(1, self.height() + HERO_HEADER_HEIGHT)
         cache = QPixmap(max(1, round(width * dpr)), max(1, round(height * dpr)))
         cache.setDevicePixelRatio(dpr)
-        cache.fill(QColor("#101210"))
+        cache.fill(QColor("#0e0e0e"))
         painter = QPainter(cache)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         draw_hero_backdrop(
@@ -1747,14 +1745,14 @@ class WaveView(QWidget):
         if artist_wave and self.audio_player:
             playing = bool(self.audio_player.is_playing or (self.audio_player.is_loading and self.audio_player.wants_play))
             button.setText("Пауза" if playing else "Слушать")
-            button.setIcon(render_pause_icon(color="#131713", size=18) if playing else render_play_icon(color="#131713", size=18))
+            button.setIcon(render_pause_icon(color="#121212", size=18) if playing else render_play_icon(color="#121212", size=18))
             button.setToolTip(f"Пауза волны артиста ({artist_wave['name']})" if playing else f"Продолжить волну артиста ({artist_wave['name']})")
             return
         current_preset = self._playing_preset == preset_parameters(active_preset())
         playing = self._wave_active and current_preset and self.audio_player and (
             self._resume_when_ready or self.audio_player.is_playing or (self.audio_player.is_loading and self.audio_player.wants_play))
         button.setText("Пауза" if playing else "Слушать")
-        button.setIcon(render_pause_icon(color="#131713", size=18) if playing else render_play_icon(color="#131713", size=18))
+        button.setIcon(render_pause_icon(color="#121212", size=18) if playing else render_play_icon(color="#121212", size=18))
         button.setToolTip("Пауза моей волны" if playing else "Запустить мою волну с выбранным пресетом")
 
     def _on_cat_track_changed(self, track):

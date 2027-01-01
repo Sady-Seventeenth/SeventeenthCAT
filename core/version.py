@@ -1,5 +1,5 @@
 """Application version and GitHub repository metadata."""
 
-APP_VERSION = "1.3.4"
+APP_VERSION = "1.3.5"
 GITHUB_OWNER = "Sady-Seventeenth"
 GITHUB_REPO = "SeventeenthCAT"

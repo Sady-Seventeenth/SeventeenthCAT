@@ -478,7 +478,7 @@ def render_avatar_pixmap(size=36, text="Гость", bg_color="#7928CA", is_gues
     else:
         # First letter of username
         initial = (text[:1] or "Я").upper()
-        painter.setPen(QColor(colors.get("accent_text", "#101510")))
+        painter.setPen(QColor(colors.get("accent_text", "#121212")))
         font = painter.font()
         font.setBold(True)
         font.setPixelSize(int(size * 0.45))
@@ -516,7 +516,7 @@ def render_window_icon(color="#CBD5E1", size=18) -> QIcon:
     return QIcon(pix)
 
 
-def render_queue_icon(active=False, color="#9aaba4", active_color="#550000", size=20) -> QIcon:
+def render_queue_icon(active=False, color="#9f9f9f", active_color="#550000", size=20) -> QIcon:
     pix = QPixmap(size, size)
     pix.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pix)
@@ -534,7 +534,7 @@ def render_queue_icon(active=False, color="#9aaba4", active_color="#550000", siz
     return QIcon(pix)
 
 
-def render_sliders_icon(color="#9aaba4", size=20) -> QIcon:
+def render_sliders_icon(color="#9f9f9f", size=20) -> QIcon:
     pix = QPixmap(size, size)
     pix.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pix)

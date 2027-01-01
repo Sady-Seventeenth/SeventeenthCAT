@@ -108,7 +108,7 @@ class WheelSafeSlider(QSlider):
             painter.setPen(QPen(QColor(colors["muted"]), 1))
             painter.drawLine(QPointF(origin, cross - 4) if horizontal else QPointF(cross - 4, origin),
                              QPointF(origin, cross + 4) if horizontal else QPointF(cross + 4, origin))
-        painter.setPen(QPen(QColor(colors["accent_1"] if self.isEnabled() else "#535e56"),
+        painter.setPen(QPen(QColor(colors["accent_1"] if self.isEnabled() else "#565656"),
                             3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         painter.drawLine(point(origin), point(center))
         painter.setPen(Qt.PenStyle.NoPen)

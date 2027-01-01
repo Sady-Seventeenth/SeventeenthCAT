@@ -98,7 +98,7 @@ def extract_palette_from_image(img_path: str) -> Tuple[str, str]:
                 votes[bucket] += weight
                 buckets[bucket].append((h, s, v, weight))
             if not any(votes):
-                return "#adb5b0", "#c1c9c4"
+                return "#b0b0b0", "#c6c6c6"
 
             # Combine neighbouring hues, including the wrap-around at red.
             best = max(range(36), key=lambda i: votes[(i - 1) % 36] + votes[i] + votes[(i + 1) % 36])
@@ -138,8 +138,8 @@ def _contrast_ratio(lum1: float, lum2: float) -> float:
     return (lighter + 0.05) / (darker + 0.05)
 
 
-def _legible_accent_fg(accent_hex: str, bg_rgb=(13, 15, 15), min_contrast: float = 4.8) -> str:
-    """Return a readable foreground accent for dark #0d0f0f surfaces."""
+def _legible_accent_fg(accent_hex: str, bg_rgb=(14, 14, 14), min_contrast: float = 4.8) -> str:
+    """Return a readable foreground accent for dark #0e0e0e surfaces."""
     rgb = tuple(int(accent_hex[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
     bg_lum = _relative_luminance([c / 255.0 for c in bg_rgb])
     if _contrast_ratio(_relative_luminance(rgb), bg_lum) >= min_contrast:
@@ -154,7 +154,7 @@ def _legible_accent_fg(accent_hex: str, bg_rgb=(13, 15, 15), min_contrast: float
         cand_rgb = colorsys.hsv_to_rgb(hue, cand_s, cand_v)
         if _contrast_ratio(_relative_luminance(cand_rgb), bg_lum) >= min_contrast:
             return _hex_rgb(cand_rgb)
-    return "#f1f2ef"
+    return "#f2f2f2"
 
 
 def _resolve_theme_setting(config) -> Tuple[Tuple[str, str], str, str]:
@@ -261,16 +261,16 @@ def _compute_theme_colors(force: bool = False) -> Dict[str, str]:
         "accent_fg": accent_fg,
         "accent_1_hover": hover,
         "accent_rgb": ", ".join(map(str, rgb)),
-        "accent_text": "#101510" if luminance > 0.20 else "#ffffff",
+        "accent_text": "#121212" if luminance > 0.20 else "#ffffff",
         "scrollbar_handle": accent1,
         "scrollbar_handle_hover": hover,
-        "scrollbar_groove": "#161a18",
-        "bg_dark": _mix((13, 15, 15), rgb, 0.035),
-        "bg_panel": _mix((19, 22, 22), rgb, 0.045),
-        "bg_card": _mix((24, 27, 27), rgb, 0.045),
-        "border": _mix((42, 47, 46), rgb, 0.065),
-        "text": "#f1f2ef",
-        "muted": "#9aaba4",
+        "scrollbar_groove": "#181818",
+        "bg_dark": _mix((14, 14, 14), rgb, 0.035),
+        "bg_panel": _mix((20, 20, 20), rgb, 0.045),
+        "bg_card": _mix((25, 25, 25), rgb, 0.045),
+        "border": _mix((44, 44, 44), rgb, 0.065),
+        "text": "#f2f2f2",
+        "muted": "#9f9f9f",
         "palette_source": source,
         "wallpaper_path": wallpaper,
     }

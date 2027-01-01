@@ -46,11 +46,11 @@ class SyncDialog(QDialog):
         self.resize(720, 600)
         colors = get_system_theme_colors()
         accent = colors.get("accent_1", "#550000")
-        panel = colors.get("bg_panel", "#151a17")
-        card = colors.get("bg_card", "#1b201c")
-        dark = colors.get("bg_dark", "#101512")
-        border = colors.get("border", "#2e3731")
-        muted = colors.get("muted", "#9aaba4")
+        panel = colors.get("bg_panel", "#141414")
+        card = colors.get("bg_card", "#191919")
+        dark = colors.get("bg_dark", "#0e0e0e")
+        border = colors.get("border", "#2c2c2c")
+        muted = colors.get("muted", "#9f9f9f")
         self.setStyleSheet(f"""
             QDialog {{ background-color: {dark}; color: #f1f2ef; }}
             QFrame#MetricCard {{

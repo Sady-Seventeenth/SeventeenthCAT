@@ -506,7 +506,7 @@ class SettingsView(QWidget):
         # Instant feedback: the swatch and label must not wait for the full
         # stylesheet repolish that follows on the debounce timer.
         self.palette_swatch.setStyleSheet(
-            f"background: {color}; border: 1px solid #2e3731; border-radius: 6px;")
+            f"background: {color}; border: 1px solid #2c2c2c; border-radius: 6px;")
         self.palette_label.setText(f"Сейчас: твой цвет · {color}")
         self._queue_theme_apply()
 

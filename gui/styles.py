@@ -24,11 +24,11 @@ def build_theme_qss(colors=None, font_family="Segoe UI", font_accent_only=True):
     hover = colors.get("accent_1_hover", secondary)
     rgb = colors.get("accent_rgb", "85, 0, 0")
     accent_text = colors.get("accent_text", "#ffffff")
-    panel = colors.get("bg_panel", "#151a17")
-    card = colors.get("bg_card", "#1b201c")
-    dark = colors.get("bg_dark", "#101512")
-    border = colors.get("border", "#2e3731")
-    muted = colors.get("muted", "#9aaba4")
+    panel = colors.get("bg_panel", "#141414")
+    card = colors.get("bg_card", "#191919")
+    dark = colors.get("bg_dark", "#0e0e0e")
+    border = colors.get("border", "#2c2c2c")
+    muted = colors.get("muted", "#9f9f9f")
     # Quote the chosen family; font choices also work in the all-interface mode.
     chosen = str(resolved_font_family(font_family)).replace("'", "").replace('"', "")
     base_font = "'Segoe UI'" if font_accent_only else f"'{chosen}', 'Segoe UI'"
@@ -66,7 +66,7 @@ QPushButton#SecondaryButton:hover {{ background: rgba({rgb}, 25); border-color: 
 #ServiceStatus[state="ok"] {{ color: {secondary}; }}
 #ServiceStatus[state="error"] {{ color: #f08a94; }}
 #QrCard {{ background: #ffffff; border: none; border-radius: 12px; }}
-#QrLabel {{ color: #252b28; background: #ffffff; }}
+#QrLabel {{ color: #262626; background: #ffffff; }}
 #LyricText {{ color: #f1f2ef; font-size: 17px; padding: 12px 16px; }}
 #SettingsCard, #PlaylistDetail, #EmptyState {{
     background: {panel}; border: 1px solid {border}; border-radius: 12px;
@@ -78,7 +78,7 @@ QPushButton {{
 QPushButton:hover {{ background: rgba({rgb}, 30); border-color: rgba({rgb}, 100); }}
 QPushButton:pressed {{ background: rgba({rgb}, 50); }}
 QPushButton:focus {{ border-color: {accent}; }}
-QPushButton:disabled {{ color: #59645e; border-color: {border}; }}
+QPushButton:disabled {{ color: #5e5e5e; border-color: {border}; }}
 QPushButton#IconButton, #ControlBtn, #HeartBtn, #TrackHeartBtn, #QuickPlayBtn {{
     background: transparent; border: 1px solid transparent; border-radius: 8px;
     padding: 0; margin: 0;
@@ -112,7 +112,7 @@ QPushButton#IconButton:focus {{ border-color: {accent}; }}
     border-radius: 8px; padding: 8px 16px; font-weight: 700;
 }}
 #SearchBtn:hover, #BrowserAuthBtn:hover, QPushButton[class="accent-btn"]:hover {{ background: {hover}; }}
-#PillPlayButton {{ background: #efefe9; color: #131713; border: none; border-radius: 16px; padding: 8px 12px; }}
+#PillPlayButton {{ background: #efefe9; color: #121212; border: none; border-radius: 16px; padding: 8px 12px; }}
 #PillPlayButton:hover {{ background: {secondary}; }}
 #PlayButton {{ background: transparent; border: 2px solid #e5e8df; border-radius: 22px; padding: 0; }}
 #PlayButton:hover {{ background: rgba({rgb}, 25); border-color: {secondary}; }}
@@ -161,7 +161,7 @@ QSlider::sub-page:horizontal {{ height: 3px; background: {accent}; border-radius
 QSlider::add-page:horizontal {{ height: 3px; background: {border}; border-radius: 1px; }}
 QSlider::handle:horizontal {{ background: #ebeee7; width: 10px; margin: -3px 0; border-radius: 5px; }}
 QSlider::handle:horizontal:hover {{ background: {secondary}; }}
-QSlider:disabled::sub-page:horizontal {{ background: #535e56; }}
+QSlider:disabled::sub-page:horizontal {{ background: #565656; }}
 QSlider::groove:vertical {{ width: 3px; background: transparent; }}
 QSlider::handle:vertical {{ height: 10px; margin: 0 -3px; background: transparent; border-radius: 5px; }}
 QScrollBar:vertical {{ border: none; background: transparent; width: 8px; margin: 2px; }}
@@ -176,7 +176,7 @@ QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 QMenu {{ background: {panel}; border: 1px solid {border}; border-radius: 8px; padding: 6px; }}
 QMenu::item {{ padding: 8px 20px; border-radius: 5px; }}
 QMenu::item:selected {{ background: rgba({rgb}, 30); }}
-QMenu::item:disabled {{ color: #67766c; }}
+QMenu::item:disabled {{ color: #6e6e6e; }}
 QMenu::separator {{ height: 1px; background: {border}; margin: 5px 8px; }}
 #TrayMenu {{ background: {panel}; border: 1px solid {border}; border-radius: 8px; padding: 4px; font-size: 12px; }}
 #TrayMenu::item {{ padding: 5px 10px; border-radius: 5px; }}
@@ -185,7 +185,7 @@ QToolTip, QLabel#VolumePopup {{ background: {card}; color: #f1f2ef; border: 1px 
 QDialog, QMessageBox, QInputDialog {{ background: {dark}; }}
 #SearchOverlayPopup, #QueuePanel, #LyricsCard, #WavePresetsCard {{ background: {panel}; border: 1px solid {border}; border-radius: 12px; }}
 #SourceBadge {{ color: {muted}; background: rgba(255,255,255,8); border-radius: 4px; padding: 2px 5px; font-size: 9px; }}
-#LyricLine {{ color: #819087; font-size: 19px; font-weight: 600; border-left: 3px solid transparent; border-radius: 8px; padding: 12px 16px; }}
+#LyricLine {{ color: #888888; font-size: 19px; font-weight: 600; border-left: 3px solid transparent; border-radius: 8px; padding: 12px 16px; }}
 #LyricLine:hover {{ color: #f1f2ef; background: rgba(255,255,255,7); }}
 #LyricLine[active="true"] {{ color: {secondary}; background: rgba({rgb}, 19); border-left-color: {accent}; }}
 #Toast {{ background: {card}; border: 1px solid {border}; border-radius: 8px; padding: 10px 16px; }}
@@ -209,7 +209,7 @@ QPushButton#ArtistPrimaryBtn {{
     border-radius: 10px; padding: 8px 18px; font-weight: 700;
 }}
 QPushButton#ArtistPrimaryBtn:hover {{ background: {hover}; }}
-QPushButton#ArtistPrimaryBtn:disabled {{ background: {card}; color: #59645e; border-color: {border}; }}
+QPushButton#ArtistPrimaryBtn:disabled {{ background: {card}; color: #5e5e5e; border-color: {border}; }}
 QPushButton#ArtistSecondaryBtn {{
     background: {card}; color: #f1f2ef; border: 1px solid {border};
     border-radius: 10px; padding: 8px 16px; font-weight: 600;
@@ -217,7 +217,7 @@ QPushButton#ArtistSecondaryBtn {{
 QPushButton#ArtistSecondaryBtn:hover {{
     background: rgba({rgb}, 28); border-color: rgba({rgb}, 100);
 }}
-QPushButton#ArtistSecondaryBtn:disabled {{ color: #59645e; border-color: {border}; }}
+QPushButton#ArtistSecondaryBtn:disabled {{ color: #5e5e5e; border-color: {border}; }}
 """
 
 
