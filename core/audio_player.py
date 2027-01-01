@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from PyQt6.QtCore import QObject, Qt, QUrl, QTimer, pyqtSignal
-from PyQt6.QtMultimedia import QAudioBufferOutput, QAudioOutput, QMediaPlayer
+from PyQt6.QtMultimedia import QAudioBufferOutput, QAudioOutput, QMediaDevices, QMediaPlayer
 
 from .config import CONFIG_DIR, load_config, update_config
 from .deduplicator import UnifiedTrack, deduplicate_and_merge, is_track_censored, normalize_song_title
@@ -150,12 +150,15 @@ class AudioPlayer(QObject):
                 self._rust_engine = None
         self._rust_active = False
         self._rust_pending_path = None
+        self._rust_current_path: Optional[Path] = None
         self._rust_seq_counter = 0
         self._rust_track_seq = 0
         self._rust_next_seq = 0
         self._rust_next_index = None
         self._rust_next_key = None
         self._rust_next_map = {}
+        self._rust_next_paths: dict[int, Path] = {}
+        self._last_device_recovery_at = 0.0
         self._rust_position_ms = 0
         self._rust_duration_ms = 0
         self._rust_poll_timer = QTimer(self)
@@ -175,15 +178,15 @@ class AudioPlayer(QObject):
         if self._player is not None:
             return
         self._player = QMediaPlayer(self)
-        self._audio_output = QAudioOutput(self)
+        default_device = QMediaDevices.defaultAudioOutput()
+        self._audio_output = QAudioOutput(default_device, self) if not default_device.isNull() else QAudioOutput(self)
         self._audio_output.setVolume(self._volume / 100.0)
         self._player.setAudioOutput(self._audio_output)
         self._buffer_output = QAudioBufferOutput(EqualizerOutput.preferred_format(), self)
         self._player.setAudioBufferOutput(self._buffer_output)
         self._equalizer_output = EqualizerOutput(self._audio_output, self._eq_settings, self)
         self._equalizer_output.set_volume(self._volume / 100.0)
-        self._equalizer_output.error.connect(self.equalizer_error.emit)
-        self._equalizer_output.error.connect(self.playback_error.emit)
+        self._equalizer_output.error.connect(self._on_equalizer_failed)
         self._equalizer_output.devices.audioOutputsChanged.connect(self._refresh_capture_format)
         self._buffer_output.audioBufferReceived.connect(self._on_audio_buffer)
         self._player.positionChanged.connect(self._on_position_changed)
@@ -283,6 +286,10 @@ class AudioPlayer(QObject):
         self._eq_settings = settings
         if self._equalizer_output is not None:
             self._equalizer_output.set_settings(settings)
+        if (self._player is not None and self._buffer_output is not None
+                and settings.get("enabled")
+                and self._player.audioBufferOutput() is not self._buffer_output):
+            self._player.setAudioBufferOutput(self._buffer_output)
         if self._rust_engine is not None:
             self._rust_engine.set_equalizer(
                 bool(settings.get("enabled", False)),
@@ -301,16 +308,54 @@ class AudioPlayer(QObject):
                 and self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState):
             self.analyzer.on_audio_buffer(self._equalizer_output.process_buffer(buffer))
 
+    def _on_equalizer_failed(self, message: str):
+        """Detach broken capture EQ output and keep unprocessed audio playing."""
+        self._eq_timer.stop()
+        if self._audio_output is not None:
+            try:
+                device = QMediaDevices.defaultAudioOutput()
+                if not device.isNull():
+                    self._audio_output.setDevice(device)
+            except Exception:
+                logger.debug("Failed to update QAudioOutput device after EQ error", exc_info=True)
+            self._audio_output.setMuted(False)
+            self._audio_output.setVolume(self._volume / 100.0)
+        if self._player is not None and not self._rust_active:
+            try:
+                self._player.setAudioBufferOutput(None)
+                if self._audio_output is not None:
+                    self._player.setAudioOutput(self._audio_output)
+                if self._want_play and not self._player.source().isEmpty():
+                    if self._player.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
+                        self._player.play()
+                    else:
+                        pos = self._player.position()
+                        if pos >= 0:
+                            self._player.setPosition(pos)
+            except Exception:
+                logger.debug("Failed to recover unprocessed playback after EQ error", exc_info=True)
+        self.equalizer_error.emit(message)
+        self.playback_error.emit(message)
+
     def _refresh_capture_format(self):
         if self._closed or self._player is None or self._buffer_output is None:
             return
+        if self._audio_output is not None:
+            try:
+                device = QMediaDevices.defaultAudioOutput()
+                if not device.isNull():
+                    self._audio_output.setDevice(device)
+                self._audio_output.setVolume(self._volume / 100.0)
+            except Exception:
+                logger.debug("Failed to rebind QAudioOutput on device change", exc_info=True)
         fmt = EqualizerOutput.preferred_format()
         if fmt.isValid() and fmt != self._buffer_output.format():
             previous = self._buffer_output
             previous.audioBufferReceived.disconnect(self._on_audio_buffer)
             self._buffer_output = QAudioBufferOutput(fmt, self)
             self._buffer_output.audioBufferReceived.connect(self._on_audio_buffer)
-            self._player.setAudioBufferOutput(self._buffer_output)
+            if self._equalizer_output is None or not self._equalizer_output._failed:
+                self._player.setAudioBufferOutput(self._buffer_output)
             previous.deleteLater()
         self.equalizer_changed.emit(self.get_equalizer())
 
@@ -448,13 +493,22 @@ class AudioPlayer(QObject):
         self.position_changed.emit(position)
 
     def _check_equalizer_output(self):
-        if self._closed or not self.want_play_for_eq():
+        if self._closed or self._rust_active or not self.want_play_for_eq():
             self._eq_timer.stop()
             return
         if not self.equalizer_output.settings.get("enabled"):
             self._eq_timer.stop()
             return
-        if self.equalizer_output.buffer_age() > 2.5:
+        if self._player is not None:
+            if (self._player.playbackState() != QMediaPlayer.PlaybackState.PlayingState
+                    or self._player.mediaStatus() in (
+                        QMediaPlayer.MediaStatus.BufferingMedia,
+                        QMediaPlayer.MediaStatus.StalledMedia,
+                        QMediaPlayer.MediaStatus.LoadingMedia,
+                    )):
+                self.equalizer_output._last_buffer_at = time.monotonic()
+                return
+        if self.equalizer_output.buffer_age() > 4.0:
             # The equalizer sink is muted until buffers arrive; if the backend
             # never delivers them, fall back to unprocessed audio instead of
             # leaving the player silent.
@@ -582,10 +636,12 @@ class AudioPlayer(QObject):
         self._rust_poll_timer.stop()
         self._rust_active = False
         self._rust_pending_path = None
+        self._rust_current_path = None
         self._rust_next_seq = 0
         self._rust_next_index = None
         self._rust_next_key = None
         self._rust_next_map.clear()
+        self._rust_next_paths.clear()
         self._rust_position_ms = 0
         self._rust_duration_ms = 0
         if self._rust_engine is not None:
@@ -672,14 +728,17 @@ class AudioPlayer(QObject):
             self._rust_next_index = next_idx
             self._rust_next_key = key
             self._rust_next_map[seq] = (next_idx, track_key)
+            self._rust_next_paths[seq] = Path(next_path)
             if len(self._rust_next_map) > 16:
-                self._rust_next_map.pop(next(iter(self._rust_next_map)), None)
+                evicted = next(iter(self._rust_next_map))
+                self._rust_next_map.pop(evicted, None)
+                self._rust_next_paths.pop(evicted, None)
         except Exception:
             self._rust_next_seq = 0
             self._rust_next_index = None
             self._rust_next_key = None
 
-    def _start_rust_file(self, local_path: Path) -> bool:
+    def _start_rust_file(self, local_path: Path, start_ms: Optional[int] = None) -> bool:
         if self._rust_engine is None:
             return False
         if self._equalizer_output is not None:
@@ -691,28 +750,31 @@ class AudioPlayer(QObject):
         self._sync_rust_eq_and_vol()
         self._rust_seq_counter += 1
         seq = self._rust_seq_counter
-        start_ms = max(0, int(self._pending_seek or 0))
+        effective_start_ms = max(0, int(start_ms if start_ms is not None else (self._pending_seek or 0)))
         try:
-            dur_ms = int(self._rust_engine.play_file(str(local_path), seq, start_ms))
+            dur_ms = int(self._rust_engine.play_file(str(local_path), seq, effective_start_ms))
         except Exception as exc:
             logger.debug("Rust decoder fallback to QMediaPlayer for %s: %s", local_path.name, exc)
             self._rust_active = False
+            self._rust_current_path = None
             return False
         self._pending_seek = 0
         self._rust_active = True
         self._rust_pending_path = None
+        self._rust_current_path = Path(local_path)
         self._rust_track_seq = seq
         self._rust_next_seq = 0
         self._rust_next_index = None
         self._rust_next_key = None
         self._rust_next_map.clear()
+        self._rust_next_paths.clear()
         self._rust_duration_ms = max(0, dur_ms)
-        self._rust_position_ms = start_ms
+        self._rust_position_ms = effective_start_ms
         self.duration_changed.emit(self._rust_duration_ms)
         if self._rust_duration_ms > 0:
             self._maybe_replace_preview(self.current_track, self._rust_duration_ms)
-        if start_ms > 0:
-            self.position_changed.emit(start_ms)
+        if effective_start_ms > 0:
+            self.position_changed.emit(effective_start_ms)
         self._apply_playing_state(True)
         self._rust_poll_timer.start()
         self._sync_rust_next_track()
@@ -752,6 +814,10 @@ class AudioPlayer(QObject):
                     except Exception:
                         logger.warning("Rust audio backend recreation failed, falling back to QMediaPlayer", exc_info=True)
                         self._rust_engine = None
+                if prev_path and prev_track is self.current_track and Path(prev_path).is_file() and self._want_play:
+                    self._pending_seek = prev_pos_ms
+                    self._start_playback(str(prev_path))
+                    return
                 self.playback_error.emit(f"Ошибка аудиоустройства: {clean_err}")
                 return
             self._failed_indices.add(self.current_index)
@@ -779,8 +845,10 @@ class AudioPlayer(QObject):
                 self._rust_next_index = None
                 self._rust_next_key = None
                 self._rust_next_map.pop(seq_id, None)
+                next_path = self._rust_next_paths.pop(seq_id, None)
                 self.current_index = matched_idx
                 self.current_track = self.queue[matched_idx]
+                self._rust_current_path = next_path or self._cached_local_path_for_track(self.current_track)
                 self.current_track.extra["is_fallback_active"] = False
                 self._fallback_attempted = False
                 self._direct_refresh_attempted = False
@@ -841,6 +909,9 @@ class AudioPlayer(QObject):
         self._reset_rust_playback()
         self._ensure_qt_multimedia()
         self.equalizer_output.reset(retry=True)
+        if (self._buffer_output is not None
+                and self._player.audioBufferOutput() is not self._buffer_output):
+            self._player.setAudioBufferOutput(self._buffer_output)
         self.player.setSource(QUrl(url))
         if self._want_play:
             self.player.play()

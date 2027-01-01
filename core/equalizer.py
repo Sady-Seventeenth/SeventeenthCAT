@@ -227,6 +227,8 @@ class EqualizerOutput(QObject):
         self.dsp.set_settings(self.settings)
         if not self.settings["enabled"] or not was_enabled or was_failed:
             self.reset()
+        if self.settings["enabled"]:
+            self._last_buffer_at = time.monotonic()
         if self._sink is None:
             self.original_output.setMuted(False)
         else:
@@ -237,10 +239,22 @@ class EqualizerOutput(QObject):
         if self._sink:
             self._sink.setVolume(self._volume)
 
+    def _restore_direct_output(self):
+        """Rebind the direct QAudioOutput to the current default device and unmute."""
+        try:
+            device = QMediaDevices.defaultAudioOutput()
+            if not device.isNull():
+                self.original_output.setDevice(device)
+        except Exception:
+            logger.debug("Failed to rebind direct QAudioOutput device", exc_info=True)
+        self.original_output.setVolume(self._volume)
+        self.original_output.setMuted(False)
+
     def reset(self, retry=False):
         self._release_sink()
         self.dsp.reset()
         self._suspended = False
+        self._last_buffer_at = time.monotonic()
         if retry:
             self._failed = False
         # Never mute here: the sink is gone, so the platform output must stay
@@ -271,6 +285,7 @@ class EqualizerOutput(QObject):
 
     def resume(self):
         self._suspended = False
+        self._last_buffer_at = time.monotonic()
         if self._sink:
             self._sink.resume()
         if self._pending:
@@ -291,11 +306,12 @@ class EqualizerOutput(QObject):
         self._failed = True
         self._release_sink()
         self.dsp.reset()
-        self.original_output.setMuted(False)
+        self._restore_direct_output()
         self.error.emit("Не удалось открыть аудиовыход эквалайзера. Музыка продолжает играть без обработки; попробуй включить эквалайзер заново.")
 
     def _on_devices_changed(self):
         if not self._closed:
+            self._restore_direct_output()
             self.reset(retry=True)
 
     def _ensure_sink(self, fmt):
